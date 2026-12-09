@@ -185,6 +185,50 @@ jobs:
           chmod 600 "$KEYSTORE_FILE"
 
           keytool -list -keystore "$KEYSTORE_FILE" -alias upload -storepass "$STORE_PASSWORD" >/dev/null
+          KEY_CHECK_JAVA="${RUNNER_TEMP}/VerifyKey.java"
+          cat > "$KEY_CHECK_JAVA" << 'EOF'
+          import java.io.File;
+          import java.security.KeyStore;
+
+          public class VerifyKey {
+              public static void main(String[] args) throws Exception {
+                  String path = System.getenv("KEYSTORE_FILE");
+                  char[] storePass = System.getenv("STORE_PASSWORD").toCharArray();
+                  char[] keyPass = System.getenv("KEY_PASSWORD").toCharArray();
+                  KeyStore ks = KeyStore.getInstance(new File(path), storePass);
+                  if (!ks.containsAlias("upload")) {
+                      System.err.println("ERROR: Keystore does not contain alias 'upload'.");
+                      System.exit(1);
+                  }
+                  try {
+                      if (ks.getKey("upload", keyPass) != null) {
+                          System.out.println("KEY_MODE=key");
+                          return;
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  try {
+                      if (ks.getKey("upload", storePass) != null) {
+                          System.out.println("KEY_MODE=store");
+                          return;
+                      }
+                  } catch (Exception e) {
+                      System.err.println("ERROR: Neither KEY_PASSWORD nor STORE_PASSWORD unlocked alias 'upload' (" + e.getMessage() + ").");
+                      System.exit(1);
+                  }
+                  System.err.println("ERROR: Failed to unlock alias 'upload'.");
+                  System.exit(1);
+              }
+          }
+          EOF
+          KEY_RESULT="$(KEYSTORE_FILE="$KEYSTORE_FILE" java "$KEY_CHECK_JAVA")"
+          rm -f "$KEY_CHECK_JAVA"
+          if [ "$KEY_RESULT" = "KEY_MODE=store" ]; then
+            echo "NOTICE: PKCS12 keystore uses STORE_PASSWORD for key alias 'upload'."
+            echo "KEY_PASS_MODE=store" >> "$GITHUB_ENV"
+          else
+            echo "KEY_PASS_MODE=key" >> "$GITHUB_ENV"
+          fi
           echo "KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
       - name: Run unit tests & assemble release APK
@@ -192,7 +236,7 @@ jobs:
         env:
           KEYSTORE_PATH: ${{ env.KEYSTORE_FILE }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_PASSWORD: ${{ env.KEY_PASS_MODE == 'store' && secrets.STORE_PASSWORD || secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -f ./gradlew ]; then
@@ -210,7 +254,7 @@ jobs:
         shell: bash
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_PASSWORD: ${{ env.KEY_PASS_MODE == 'store' && secrets.STORE_PASSWORD || secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
           BUILD_TOOLS_DIR="${ANDROID_HOME}/build-tools/36.0.0"

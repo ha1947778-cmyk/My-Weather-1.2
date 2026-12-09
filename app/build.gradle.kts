@@ -44,7 +44,7 @@ android {
       ?.takeIf { it.isNotEmpty() }
       ?: System.getenv("OMNIKIT_UPDATE_MANIFEST_URL")?.trim()?.takeIf { it.isNotEmpty() }
       ?: envFileUrl?.takeIf { it.isNotEmpty() }
-      ?: "https://github.com/ha1947778/my-weather-releases/releases/latest/download/latest.json"
+      ?: "https://github.com/ha1947778-cmyk/My-Weather-1.2/releases/latest/download/latest.json"
 
     val escapedManifestUrl = manifestUrl.replace("\\", "\\\\").replace("\"", "\\\"")
     buildConfigField("String", "OMNIKIT_UPDATE_MANIFEST_URL", "\"$escapedManifestUrl\"")
