@@ -39,15 +39,43 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK & Build-Tools 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n1)"
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKMANAGER" "cmdline-tools;latest"
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run unit and Robolectric tests
+        shell: bash
         run: |
-          if [ -f ./gradlew ]; then chmod +x ./gradlew; fi
+          set -euo pipefail
+          if [ -f ./gradlew ]; then
+            sed -i 's/\r$//' ./gradlew
+            chmod +x ./gradlew
+          fi
           ./gradlew :app:testDebugUnitTest --no-daemon
 
   release:
@@ -65,14 +93,30 @@ jobs:
           java-version: '21'
 
       - name: Set up Android SDK & Build-Tools 36
-        uses: android-actions/setup-android@v3
-
-      - name: Install Build-Tools 36.0.0 & Platform 36
         shell: bash
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "build-tools;36.0.0" "platforms;android-36"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n1)"
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKMANAGER" "cmdline-tools;latest"
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -151,7 +195,10 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -f ./gradlew ]; then chmod +x ./gradlew; fi
+          if [ -f ./gradlew ]; then
+            sed -i 's/\r$//' ./gradlew
+            chmod +x ./gradlew
+          fi
           ./gradlew :app:testDebugUnitTest --no-daemon
           ./gradlew :app:assembleRelease \
             -PversionCode="$VERSION_CODE" \
@@ -187,9 +234,20 @@ jobs:
 
           mkdir -p dist
           cp "$RAW_RELEASE_APK" dist/work-stripped.apk
-          zip -d dist/work-stripped.apk 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' || true
+
+          # 1. Strip any prior signature entries deterministically before alignment
+          for pat in 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF'; do
+            zip -d dist/work-stripped.apk "$pat" >/dev/null 2>&1 || true
+          done
+          if unzip -Z1 dist/work-stripped.apk | grep -qE '^META-INF/(.+\.(SF|RSA|DSA|EC)|MANIFEST\.MF)$'; then
+            echo "ERROR: Failed to strip prior signature entries from dist/work-stripped.apk" >&2
+            exit 1
+          fi
+
+          # 2. Run 16 KB native-lib + 4-byte alignment BEFORE signing (never after)
           "$BUILD_TOOLS_DIR/zipalign" -P 16 -f 4 dist/work-stripped.apk dist/work-aligned.apk
 
+          # 3. Sign with v1, v2, v3 enabled and v4 disabled
           FINAL_APK="dist/${APK_FILENAME}"
           "$BUILD_TOOLS_DIR/apksigner" sign \
             --ks "$KEYSTORE_FILE" \
@@ -300,7 +358,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          ASSETS_JSON="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets)"
+          ASSETS_JSON=""
+          for attempt in 1 2 3; do
+            ASSETS_JSON="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets)"
+            if printf '%s\n' "$ASSETS_JSON" | grep -q "\"${APK_FILENAME}\"" && printf '%s\n' "$ASSETS_JSON" | grep -q "\"latest.json\""; then
+              printf '%s\n' "$ASSETS_JSON"
+              exit 0
+            fi
+            sleep 3
+          done
           printf '%s\n' "$ASSETS_JSON"
-          printf '%s\n' "$ASSETS_JSON" | grep -q "\"${APK_FILENAME}\""
-          printf '%s\n' "$ASSETS_JSON" | grep -q "\"latest.json\""
+          echo "ERROR: Expected release assets (${APK_FILENAME} and latest.json) not found on release $RELEASE_TAG." >&2
+          exit 1
