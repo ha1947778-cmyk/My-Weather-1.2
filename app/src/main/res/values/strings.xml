@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">My Weather</string>
+    <string name="pin_widget_button">Pin Widget</string>
+    <string name="lockscreen_button">Lockscreen View</string>
+    <string name="lockscreen_title">Lockscreen Weather &amp; Clock</string>
+    <string name="widget_description">Fixed-ratio My Home Weather, Live Clock, Smog &amp; Fog Monitor, and Pakistan Fuel Rates</string>
+    <string name="widget_refresh_cd">Refresh My Home weather and AQI</string>
+    <string name="widget_pinned_toast">Widget pin request sent to your launcher</string>
+    <string name="widget_pin_unsupported">Pinning widgets requires Android 8.0 or a supported launcher</string>
+    <string name="sync_now_cd">Sync weather now</string>
+    <string name="detect_location_cd">Detect My Home GPS</string>
+    <string name="app_subtitle">World Weather · Smog Monitor · Fuel</string>
+    <string name="made_by_hamza">Made by Hamza</string>
+    <string name="check_updates_cd">Check for app updates</string>
+    <string name="updater_title">App Updates</string>
+    <string name="updater_check_now">Check for Updates</string>
+    <string name="updater_install_now">Verify &amp; Install</string>
+    <string name="updater_download_install">Download &amp; Install</string>
+    <string name="updater_allow_unknown_sources">Allow App Installs</string>
+</resources>

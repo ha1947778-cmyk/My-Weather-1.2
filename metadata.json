@@ -1,0 +1,6 @@
+{
+  "name": "My Weather",
+  "description": "Offline-ready My Weather app with auto-detected GPS location, world weather search, 12-hour and 10-day forecasts, Punjab smog monitor, Pakistan fuel rates, Lockscreen mode, and fixed-ratio home screen widget.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
