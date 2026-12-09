@@ -318,27 +318,27 @@ jobs:
 
           VERIFY_VERBOSE_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version 21 --verbose --print-certs "$FINAL_APK")"
           printf '%s\n' "$VERIFY_VERBOSE_OUT"
-          printf '%s\n' "$VERIFY_VERBOSE_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"
-          printf '%s\n' "$VERIFY_VERBOSE_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
-          printf '%s\n' "$VERIFY_VERBOSE_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
+          grep -qF "Verified using v1 scheme (JAR signing): true" <<< "$VERIFY_VERBOSE_OUT"
+          grep -qF "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$VERIFY_VERBOSE_OUT"
+          grep -qF "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$VERIFY_VERBOSE_OUT"
 
           BADGING_OUT="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK")"
-          printf '%s\n' "$BADGING_OUT" | grep -q "package: name='${EXPECTED_PKG}'"
-          printf '%s\n' "$BADGING_OUT" | grep -q "versionCode='${VERSION_CODE}'"
-          printf '%s\n' "$BADGING_OUT" | grep -q "versionName='${VERSION_NAME}'"
+          grep -qF "package: name='${EXPECTED_PKG}'" <<< "$BADGING_OUT"
+          grep -qF "versionCode='${VERSION_CODE}'" <<< "$BADGING_OUT"
+          grep -qF "versionName='${VERSION_NAME}'" <<< "$BADGING_OUT"
 
-          MIN_SDK="$(printf '%s\n' "$BADGING_OUT" | sed -n "s/.*sdkVersion:'\([0-9]*\)'.*/\1/p" | head -n1)"
-          TARGET_SDK="$(printf '%s\n' "$BADGING_OUT" | sed -n "s/.*targetSdkVersion:'\([0-9]*\)'.*/\1/p" | head -n1)"
+          MIN_SDK="$(grep -oE "(^|[[:space:]])(minSdkVersion|sdkVersion):'[0-9]+'" <<< "$BADGING_OUT" | head -n1 | tr -dc '0-9' || true)"
+          TARGET_SDK="$(grep -oE "(^|[[:space:]])targetSdkVersion:'[0-9]+'" <<< "$BADGING_OUT" | head -n1 | tr -dc '0-9' || true)"
           : "${MIN_SDK:?Missing sdkVersion in badging}"
           : "${TARGET_SDK:?Missing targetSdkVersion in badging}"
 
           "$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version "$MIN_SDK" --max-sdk-version "$TARGET_SDK" -Werr "$FINAL_APK"
 
           KEYTOOL_CERT_OUT="$(keytool -printcert -jarfile "$FINAL_APK")"
-          printf '%s\n' "$KEYTOOL_CERT_OUT" | grep -q "SHA256:"
+          grep -qF "SHA256:" <<< "$KEYTOOL_CERT_OUT"
 
-          SIGNER_SHA256="$(printf '%s\n' "$VERIFY_VERBOSE_OUT" | awk '/certificate SHA-256 digest:/ {print $NF; exit}' | tr '[:upper:]' '[:lower:]')"
-          if ! printf '%s' "$SIGNER_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+          SIGNER_SHA256="$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' <<< "$VERIFY_VERBOSE_OUT" | tr '[:upper:]' '[:lower:]')"
+          if ! grep -Eq '^[0-9a-f]{64}$' <<< "$SIGNER_SHA256"; then
             echo "ERROR: Could not extract valid signer SHA-256 digest." >&2
             exit 1
           fi
@@ -358,25 +358,52 @@ jobs:
             exit 1
           fi
 
-          jq -n \
-            --arg packageId "$EXPECTED_PKG" \
-            --argjson versionCode "$VERSION_CODE" \
-            --arg versionName "$VERSION_NAME" \
-            --arg apkUrl "$APK_URL" \
-            --arg sha256 "$APK_SHA256" \
-            --arg signingCertSha256 "$SIGNER_SHA256" \
-            --arg releaseNotes "$INPUT_RELEASE_NOTES" \
-            --arg publishedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{
-              packageId: $packageId,
-              versionCode: $versionCode,
-              versionName: $versionName,
-              apkUrl: $apkUrl,
-              sha256: $sha256,
-              signingCertSha256: $signingCertSha256,
-              releaseNotes: $releaseNotes,
-              publishedAt: $publishedAt
-            }' > dist/latest.json
+          if command -v jq >/dev/null 2>&1; then
+            jq -n \
+              --arg packageId "$EXPECTED_PKG" \
+              --argjson versionCode "$VERSION_CODE" \
+              --arg versionName "$VERSION_NAME" \
+              --arg apkUrl "$APK_URL" \
+              --arg sha256 "$APK_SHA256" \
+              --arg signingCertSha256 "$SIGNER_SHA256" \
+              --arg releaseNotes "$INPUT_RELEASE_NOTES" \
+              --arg publishedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              '{
+                packageId: $packageId,
+                versionCode: $versionCode,
+                versionName: $versionName,
+                apkUrl: $apkUrl,
+                sha256: $sha256,
+                signingCertSha256: $signingCertSha256,
+                releaseNotes: $releaseNotes,
+                publishedAt: $publishedAt
+              }' > dist/latest.json
+          else
+            EXPECTED_PKG="$EXPECTED_PKG" \
+            VERSION_CODE="$VERSION_CODE" \
+            VERSION_NAME="$VERSION_NAME" \
+            APK_URL="$APK_URL" \
+            APK_SHA256="$APK_SHA256" \
+            SIGNER_SHA256="$SIGNER_SHA256" \
+            INPUT_RELEASE_NOTES="$INPUT_RELEASE_NOTES" \
+            PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            python3 -c '
+          import json, os
+          manifest = {
+              "packageId": os.environ["EXPECTED_PKG"],
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "apkUrl": os.environ["APK_URL"],
+              "sha256": os.environ["APK_SHA256"],
+              "signingCertSha256": os.environ["SIGNER_SHA256"],
+              "releaseNotes": os.environ["INPUT_RELEASE_NOTES"],
+              "publishedAt": os.environ["PUBLISHED_AT"],
+          }
+          with open("dist/latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          '
+          fi
           cat dist/latest.json
 
       - name: Clean up temporary keystore files
@@ -405,7 +432,7 @@ jobs:
           ASSETS_JSON=""
           for attempt in 1 2 3; do
             ASSETS_JSON="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets)"
-            if printf '%s\n' "$ASSETS_JSON" | grep -q "\"${APK_FILENAME}\"" && printf '%s\n' "$ASSETS_JSON" | grep -q "\"latest.json\""; then
+            if grep -qF "\"${APK_FILENAME}\"" <<< "$ASSETS_JSON" && grep -qF "\"latest.json\"" <<< "$ASSETS_JSON"; then
               printf '%s\n' "$ASSETS_JSON"
               exit 0
             fi
