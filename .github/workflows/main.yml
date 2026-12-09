@@ -187,14 +187,9 @@ jobs:
 
           mkdir -p dist
           cp "$RAW_RELEASE_APK" dist/work-stripped.apk
-
-          # 1. Strip any prior signature entries before alignment
           zip -d dist/work-stripped.apk 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' || true
-
-          # 2. Run 16 KB native-lib + 4-byte alignment BEFORE signing (never after)
           "$BUILD_TOOLS_DIR/zipalign" -P 16 -f 4 dist/work-stripped.apk dist/work-aligned.apk
 
-          # 3. Sign with v1, v2, v3 enabled and v4 disabled
           FINAL_APK="dist/${APK_FILENAME}"
           "$BUILD_TOOLS_DIR/apksigner" sign \
             --ks "$KEYSTORE_FILE" \
@@ -219,14 +214,12 @@ jobs:
           FINAL_APK="dist/${APK_FILENAME}"
           EXPECTED_PKG="com.aistudio.punjabweather.khsbwx"
 
-          # Capture apksigner verbose output and confirm v1, v2, v3 are all true
           VERIFY_VERBOSE_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version 21 --verbose --print-certs "$FINAL_APK")"
           printf '%s\n' "$VERIFY_VERBOSE_OUT"
           printf '%s\n' "$VERIFY_VERBOSE_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"
           printf '%s\n' "$VERIFY_VERBOSE_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
           printf '%s\n' "$VERIFY_VERBOSE_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
 
-          # Dump badging & assert applicationId, versionCode, versionName
           BADGING_OUT="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK")"
           printf '%s\n' "$BADGING_OUT" | grep -q "package: name='${EXPECTED_PKG}'"
           printf '%s\n' "$BADGING_OUT" | grep -q "versionCode='${VERSION_CODE}'"
@@ -237,25 +230,20 @@ jobs:
           : "${MIN_SDK:?Missing sdkVersion in badging}"
           : "${TARGET_SDK:?Missing targetSdkVersion in badging}"
 
-          # Strict minSdk..targetSdk verification with warnings treated as errors
           "$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version "$MIN_SDK" --max-sdk-version "$TARGET_SDK" -Werr "$FINAL_APK"
 
-          # Capture keytool output in a variable before grep -q to avoid SIGPIPE under pipefail
           KEYTOOL_CERT_OUT="$(keytool -printcert -jarfile "$FINAL_APK")"
           printf '%s\n' "$KEYTOOL_CERT_OUT" | grep -q "SHA256:"
 
-          # Extract signer SHA-256 cleanly for both Signer #1 and V3.0 Signer formats
           SIGNER_SHA256="$(printf '%s\n' "$VERIFY_VERBOSE_OUT" | awk '/certificate SHA-256 digest:/ {print $NF; exit}' | tr '[:upper:]' '[:lower:]')"
           if ! printf '%s' "$SIGNER_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
             echo "ERROR: Could not extract valid signer SHA-256 digest." >&2
             exit 1
           fi
 
-          # Verify 16 KB + 4-byte alignment and ZIP archive integrity
           "$BUILD_TOOLS_DIR/zipalign" -c -P 16 -v 4 "$FINAL_APK" >/dev/null
           unzip -tq "$FINAL_APK"
 
-          # Generate latest.json manifest
           APK_SHA256="$(sha256sum "$FINAL_APK" | awk '{print $1}')"
           if [[ "$MANIFEST_URL" == */releases/latest/download/* ]]; then
             APK_URL="$(printf '%s' "$MANIFEST_URL" | sed -E "s|/releases/latest/download/[^/]+$|/releases/download/${RELEASE_TAG}/${APK_FILENAME}|")"
