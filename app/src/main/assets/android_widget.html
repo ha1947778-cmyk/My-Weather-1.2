@@ -1942,6 +1942,13 @@
 
   function requestFuelForActiveCity(cityObj) {
     if (!cityObj) return;
+    if (cityObj.countryCode && state.fuelCountryCode &&
+        cityObj.countryCode.toUpperCase() !== state.fuelCountryCode.toUpperCase()) {
+      state.fuelValid = false;
+      state.petrolPrice = 0;
+      state.dieselPrice = 0;
+      renderFuel();
+    }
     if (window.AndroidBridge && typeof window.AndroidBridge.requestFuelPriceForLocation === "function") {
       try {
         var reqId = cityObj.id === "my_home" ? "home_sync" : "active_city_sync";

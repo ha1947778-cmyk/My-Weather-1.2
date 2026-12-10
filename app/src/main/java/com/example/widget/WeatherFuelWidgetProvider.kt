@@ -23,20 +23,36 @@ class WeatherFuelWidgetProvider : AppWidgetProvider() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        WeatherSyncWorker.schedulePeriodicSync(context)
-        DailyFuelSyncWorker.scheduleDailySync(context)
-        FuelMidnightSyncWorker.scheduleNextMidnightPkt(context)
-        WeatherSyncWorker.enqueueImmediateSync(context)
-        DailyFuelSyncWorker.enqueueImmediateSync(context)
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        widgetExecutor.execute {
+            try {
+                WeatherSyncWorker.schedulePeriodicSync(appContext)
+                DailyFuelSyncWorker.scheduleDailySync(appContext)
+                FuelMidnightSyncWorker.scheduleNextMidnightPkt(appContext)
+                WeatherSyncWorker.enqueueImmediateSync(appContext)
+                DailyFuelSyncWorker.enqueueImmediateSync(appContext)
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_WIDGET_REFRESH) {
-            WidgetPreferences.setSyncing(context, true)
-            updateAllWidgets(context)
-            WeatherSyncWorker.enqueueImmediateSync(context)
-            DailyFuelSyncWorker.enqueueImmediateSync(context)
+            val appContext = context.applicationContext
+            val pendingResult = goAsync()
+            widgetExecutor.execute {
+                try {
+                    WidgetPreferences.setSyncing(appContext, true)
+                    updateAllWidgets(appContext)
+                    WeatherSyncWorker.enqueueImmediateSync(appContext)
+                    DailyFuelSyncWorker.enqueueImmediateSync(appContext)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
         }
     }
 
@@ -45,16 +61,26 @@ class WeatherFuelWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        WeatherSyncWorker.schedulePeriodicSync(context)
-        DailyFuelSyncWorker.scheduleDailySync(context)
-        FuelMidnightSyncWorker.scheduleNextMidnightPkt(context)
-        for (appWidgetId in appWidgetIds) {
-            updateWidget(context, appWidgetManager, appWidgetId)
+        val appContext = context.applicationContext
+        val idsCopy = appWidgetIds.copyOf()
+        val pendingResult = goAsync()
+        widgetExecutor.execute {
+            try {
+                WeatherSyncWorker.schedulePeriodicSync(appContext)
+                DailyFuelSyncWorker.scheduleDailySync(appContext)
+                FuelMidnightSyncWorker.scheduleNextMidnightPkt(appContext)
+                for (appWidgetId in idsCopy) {
+                    updateWidget(appContext, appWidgetManager, appWidgetId)
+                }
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 
     companion object {
         const val ACTION_WIDGET_REFRESH = "com.aistudio.punjabweather.khsbwx.ACTION_WIDGET_REFRESH"
+        private val widgetExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
         fun updateAllWidgets(context: Context) {
             try {

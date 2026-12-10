@@ -435,16 +435,21 @@ fun WidgetHostScreen(
         }
     }
 
+    var pendingUserInitiatedGps by remember { mutableStateOf(false) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        runGpsDetection(false)
+        val wasUserInitiated = pendingUserInitiatedGps
+        pendingUserInitiatedGps = false
+        runGpsDetection(wasUserInitiated)
     }
 
     val triggerGpsOrAskPermission: (Boolean) -> Unit = { userInitiated ->
         if (DeviceLocationHelper.hasLocationPermission(context)) {
             runGpsDetection(userInitiated)
         } else {
+            pendingUserInitiatedGps = userInitiated
             permissionLauncher.launch(
                 arrayOf(
                     Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -741,7 +746,6 @@ fun WidgetHostScreen(
         val contentModifier = if (hasOpenWebModal) {
             Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
                 .navigationBarsPadding()
                 .displayCutoutPadding()
         } else {
@@ -767,16 +771,23 @@ fun WidgetHostScreen(
             key(webViewEpoch) {
                 AndroidView(
                     factory = { hostContext ->
-                        // Native ViewCompat WindowInsets safeguard so full-screen modals & WebView
-                        // headers never collide with system status bars even on custom OEM ROMs.
                         FrameLayout(hostContext).apply {
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            WindowInsetsUtil.applyStatusBarTopPadding(this)
                             (webView.parent as? ViewGroup)?.removeView(webView)
                             addView(webView)
+                        }
+                    },
+                    update = { container ->
+                        // Native ViewCompat WindowInsets safeguard: apply status-bar top inset only
+                        // when full-screen WebView modal hides the Compose topBar (zero double-padding).
+                        if (hasOpenWebModal) {
+                            WindowInsetsUtil.applyStatusBarTopPadding(container, consumeTopInset = true)
+                        } else {
+                            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(container, null)
+                            container.setPadding(0, 0, 0, 0)
                         }
                     },
                     modifier = Modifier
