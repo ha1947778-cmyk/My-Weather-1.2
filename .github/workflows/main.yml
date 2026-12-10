@@ -188,7 +188,10 @@ jobs:
           KEY_CHECK_JAVA="${RUNNER_TEMP}/VerifyKey.java"
           cat > "$KEY_CHECK_JAVA" << 'EOF'
           import java.io.File;
+          import java.security.Key;
           import java.security.KeyStore;
+          import java.security.MessageDigest;
+          import java.security.cert.Certificate;
 
           public class VerifyKey {
               public static void main(String[] args) throws Exception {
@@ -200,35 +203,63 @@ jobs:
                       System.err.println("ERROR: Keystore does not contain alias 'upload'.");
                       System.exit(1);
                   }
+                  Key unlockedKey = null;
+                  String mode = null;
                   try {
-                      if (ks.getKey("upload", keyPass) != null) {
-                          System.out.println("KEY_MODE=key");
-                          return;
+                      unlockedKey = ks.getKey("upload", keyPass);
+                      if (unlockedKey != null) {
+                          mode = "key";
                       }
                   } catch (Exception ignored) {
                   }
-                  try {
-                      if (ks.getKey("upload", storePass) != null) {
-                          System.out.println("KEY_MODE=store");
-                          return;
+                  if (unlockedKey == null) {
+                      try {
+                          unlockedKey = ks.getKey("upload", storePass);
+                          if (unlockedKey != null) {
+                              mode = "store";
+                          }
+                      } catch (Exception e) {
+                          System.err.println("ERROR: Neither KEY_PASSWORD nor STORE_PASSWORD unlocked alias 'upload' (" + e.getMessage() + ").");
+                          System.exit(1);
                       }
-                  } catch (Exception e) {
-                      System.err.println("ERROR: Neither KEY_PASSWORD nor STORE_PASSWORD unlocked alias 'upload' (" + e.getMessage() + ").");
+                  }
+                  if (unlockedKey == null) {
+                      System.err.println("ERROR: Failed to unlock alias 'upload'.");
                       System.exit(1);
                   }
-                  System.err.println("ERROR: Failed to unlock alias 'upload'.");
-                  System.exit(1);
+                  String alg = unlockedKey.getAlgorithm();
+                  if ("EdDSA".equalsIgnoreCase(alg) || "Ed25519".equalsIgnoreCase(alg)) {
+                      System.err.println("ERROR: Key algorithm '" + alg + "' is not supported for Android APK signing. Regenerate keystore with -keyalg RSA -keysize 2048.");
+                      System.exit(1);
+                  }
+                  Certificate cert = ks.getCertificate("upload");
+                  if (cert == null) {
+                      System.err.println("ERROR: Missing certificate for alias 'upload'.");
+                      System.exit(1);
+                  }
+                  byte[] digest = MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
+                  StringBuilder hex = new StringBuilder();
+                  for (byte b : digest) {
+                      hex.append(String.format("%02x", b));
+                  }
+                  System.out.println("KEY_MODE=" + mode);
+                  System.out.println("KEY_ALG=" + alg);
+                  System.out.println("UPLOAD_CERT_SHA256=" + hex);
               }
           }
           EOF
           KEY_RESULT="$(KEYSTORE_FILE="$KEYSTORE_FILE" java "$KEY_CHECK_JAVA")"
           rm -f "$KEY_CHECK_JAVA"
-          if [ "$KEY_RESULT" = "KEY_MODE=store" ]; then
-            echo "NOTICE: PKCS12 keystore uses STORE_PASSWORD for key alias 'upload'."
-            echo "KEY_PASS_MODE=store" >> "$GITHUB_ENV"
-          else
-            echo "KEY_PASS_MODE=key" >> "$GITHUB_ENV"
+          KEY_MODE_VAL="$(awk -F= '/^KEY_MODE=/ {print $2}' <<< "$KEY_RESULT")"
+          KEY_ALG_VAL="$(awk -F= '/^KEY_ALG=/ {print $2}' <<< "$KEY_RESULT")"
+          UPLOAD_CERT_SHA256_VAL="$(awk -F= '/^UPLOAD_CERT_SHA256=/ {print $2}' <<< "$KEY_RESULT")"
+          if [ -z "$KEY_MODE_VAL" ] || [ -z "$UPLOAD_CERT_SHA256_VAL" ]; then
+            echo "ERROR: Failed to parse keystore verification output." >&2
+            exit 1
           fi
+          echo "Keystore alias 'upload' verified (algorithm=${KEY_ALG_VAL}, password_mode=${KEY_MODE_VAL}, cert_sha256=${UPLOAD_CERT_SHA256_VAL})."
+          echo "KEY_PASS_MODE=$KEY_MODE_VAL" >> "$GITHUB_ENV"
+          echo "UPLOAD_CERT_SHA256=$UPLOAD_CERT_SHA256_VAL" >> "$GITHUB_ENV"
           echo "KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
       - name: Run unit tests & assemble release APK
@@ -250,7 +281,7 @@ jobs:
             -POMNIKIT_UPDATE_MANIFEST_URL="$MANIFEST_URL" \
             --no-daemon
 
-      - name: Strip prior signatures, 16KB zipalign, and sign with apksigner (v1+v2+v3)
+      - name: Prepare 16KB-aligned signed release APK
         shell: bash
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -268,44 +299,47 @@ jobs:
           echo "BUILD_TOOLS_DIR=$BUILD_TOOLS_DIR" >> "$GITHUB_ENV"
 
           RAW_RELEASE_APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' ! -name '*-unsigned.apk' | head -n1)"
-          if [ -z "$RAW_RELEASE_APK" ]; then
-            RAW_RELEASE_APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n1)"
-          fi
           if [ -z "$RAW_RELEASE_APK" ] || [ ! -f "$RAW_RELEASE_APK" ]; then
-            echo "ERROR: Built release APK not found under app/build/outputs/apk/release." >&2
+            echo "ERROR: Signed AGP release APK not found under app/build/outputs/apk/release (only unsigned or missing)." >&2
             exit 1
           fi
 
           mkdir -p dist
-          cp "$RAW_RELEASE_APK" dist/work-stripped.apk
-
-          # 1. Strip any prior signature entries deterministically before alignment
-          for pat in 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF'; do
-            zip -d dist/work-stripped.apk "$pat" >/dev/null 2>&1 || true
-          done
-          if unzip -Z1 dist/work-stripped.apk | grep -qE '^META-INF/(.+\.(SF|RSA|DSA|EC)|MANIFEST\.MF)$'; then
-            echo "ERROR: Failed to strip prior signature entries from dist/work-stripped.apk" >&2
-            exit 1
-          fi
-
-          # 2. Run 16 KB native-lib + 4-byte alignment BEFORE signing (never after)
-          "$BUILD_TOOLS_DIR/zipalign" -P 16 -f 4 dist/work-stripped.apk dist/work-aligned.apk
-
-          # 3. Sign with v1, v2, v3 enabled and v4 disabled
           FINAL_APK="dist/${APK_FILENAME}"
-          "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks "$KEYSTORE_FILE" \
-            --ks-key-alias upload \
-            --ks-pass env:STORE_PASSWORD \
-            --key-pass env:KEY_PASSWORD \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --v4-signing-enabled false \
-            --out "$FINAL_APK" \
-            dist/work-aligned.apk
 
-          rm -f dist/work-stripped.apk dist/work-aligned.apk
+          RAW_BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$RAW_RELEASE_APK")"
+          RAW_MIN_SDK="$(grep -oE "(^|[[:space:]])(minSdkVersion|sdkVersion):'[0-9]+'" <<< "$RAW_BADGING" | head -n1 | tr -dc '0-9' || true)"
+          RAW_TARGET_SDK="$(grep -oE "(^|[[:space:]])targetSdkVersion:'[0-9]+'" <<< "$RAW_BADGING" | head -n1 | tr -dc '0-9' || true)"
+          : "${RAW_MIN_SDK:?Missing minSdkVersion in raw APK badging}"
+          : "${RAW_TARGET_SDK:?Missing targetSdkVersion in raw APK badging}"
+
+          # AGP 9.1.1 natively builds a 16KB-aligned, v2-signed APK without 0xd935 extra fields
+          # or partial trailing v1 META-INF entries. Keep it intact whenever already aligned & verified.
+          if "$BUILD_TOOLS_DIR/zipalign" -c -P 16 -v 4 "$RAW_RELEASE_APK" >/dev/null \
+            && "$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version "$RAW_MIN_SDK" --max-sdk-version "$RAW_TARGET_SDK" -Werr "$RAW_RELEASE_APK" >/dev/null 2>&1; then
+            echo "Using AGP-signed 16KB-aligned release APK directly ($RAW_RELEASE_APK)."
+            cp "$RAW_RELEASE_APK" "$FINAL_APK"
+          else
+            echo "AGP APK needs alignment/signing; aligning (16KB) and signing with apksigner (v2)."
+            cp "$RAW_RELEASE_APK" dist/work-stripped.apk
+            for pat in 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF'; do
+              zip -d dist/work-stripped.apk "$pat" >/dev/null 2>&1 || true
+            done
+            "$BUILD_TOOLS_DIR/zipalign" -P 16 -f 4 dist/work-stripped.apk dist/work-aligned.apk
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks "$KEYSTORE_FILE" \
+              --ks-key-alias upload \
+              --ks-pass env:STORE_PASSWORD \
+              --key-pass env:KEY_PASSWORD \
+              --alignment-preserved \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled false \
+              --v4-signing-enabled false \
+              --out "$FINAL_APK" \
+              dist/work-aligned.apk
+            rm -f dist/work-stripped.apk dist/work-aligned.apk
+          fi
 
       - name: Verify APK signatures, 16KB alignment, integrity & badging
         shell: bash
@@ -315,12 +349,6 @@ jobs:
           set -euo pipefail
           FINAL_APK="dist/${APK_FILENAME}"
           EXPECTED_PKG="com.aistudio.punjabweather.khsbwx"
-
-          VERIFY_VERBOSE_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version 21 --verbose --print-certs "$FINAL_APK")"
-          printf '%s\n' "$VERIFY_VERBOSE_OUT"
-          grep -qF "Verified using v1 scheme (JAR signing): true" <<< "$VERIFY_VERBOSE_OUT"
-          grep -qF "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$VERIFY_VERBOSE_OUT"
-          grep -qF "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$VERIFY_VERBOSE_OUT"
 
           BADGING_OUT="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK")"
           grep -qF "package: name='${EXPECTED_PKG}'" <<< "$BADGING_OUT"
@@ -332,19 +360,44 @@ jobs:
           : "${MIN_SDK:?Missing sdkVersion in badging}"
           : "${TARGET_SDK:?Missing targetSdkVersion in badging}"
 
-          "$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version "$MIN_SDK" --max-sdk-version "$TARGET_SDK" -Werr "$FINAL_APK"
-
-          KEYTOOL_CERT_OUT="$(keytool -printcert -jarfile "$FINAL_APK")"
-          grep -qF "SHA256:" <<< "$KEYTOOL_CERT_OUT"
+          VERIFY_VERBOSE_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version "$MIN_SDK" --max-sdk-version "$TARGET_SDK" --verbose --print-certs -Werr "$FINAL_APK")"
+          printf '%s\n' "$VERIFY_VERBOSE_OUT"
+          grep -qF "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$VERIFY_VERBOSE_OUT"
 
           SIGNER_SHA256="$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' <<< "$VERIFY_VERBOSE_OUT" | tr '[:upper:]' '[:lower:]')"
           if ! grep -Eq '^[0-9a-f]{64}$' <<< "$SIGNER_SHA256"; then
             echo "ERROR: Could not extract valid signer SHA-256 digest." >&2
             exit 1
           fi
+          if [ "$SIGNER_SHA256" != "$UPLOAD_CERT_SHA256" ]; then
+            echo "ERROR: APK signer digest ($SIGNER_SHA256) does not match keystore 'upload' certificate ($UPLOAD_CERT_SHA256)." >&2
+            exit 1
+          fi
 
           "$BUILD_TOOLS_DIR/zipalign" -c -P 16 -v 4 "$FINAL_APK" >/dev/null
           unzip -tq "$FINAL_APK"
+          python3 - "$FINAL_APK" << 'PYEOF'
+          import struct, sys, zipfile
+          path = sys.argv[1]
+          with open(path, "rb") as f:
+              data = f.read()
+          eocd_off = data.rfind(b"PK\x05\x06")
+          if eocd_off < 0:
+              raise SystemExit("ERROR: Missing ZIP EOCD")
+          cd_size, cd_offset = struct.unpack_from("<II", data, eocd_off + 12)
+          if cd_offset + cd_size != eocd_off:
+              raise SystemExit("ERROR: Central Directory / EOCD offset mismatch")
+          if cd_offset < 24 or data[cd_offset - 16:cd_offset] != b"APK Sig Block 42":
+              raise SystemExit("ERROR: Missing APK Signing Block 42")
+          with zipfile.ZipFile(path) as z:
+              bad = z.testzip()
+              if bad is not None:
+                  raise SystemExit(f"ERROR: Corrupted ZIP entry: {bad}")
+              for info in z.infolist():
+                  if info.flag_bits & 0x08:
+                      raise SystemExit(f"ERROR: Unsupported data descriptor flag on {info.filename}")
+          print("APK ZIP & Signing Block structural check passed.")
+          PYEOF
 
           APK_SHA256="$(sha256sum "$FINAL_APK" | awk '{print $1}')"
           if [[ "$MANIFEST_URL" == */releases/latest/download/* ]]; then
