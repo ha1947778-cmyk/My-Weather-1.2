@@ -12,12 +12,13 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
-import android.os.Looper
+import android.os.HandlerThread
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
@@ -32,15 +33,19 @@ data class DetectedLocation(
     val label: String,
     val latitude: Double,
     val longitude: Double,
-    val source: String
+    val source: String,
+    val countryCode: String = "PK"
 )
 
 object DeviceLocationHelper {
 
+    private val locationCallbackExecutor = Executors.newSingleThreadExecutor()
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .build()
     }
 
@@ -57,33 +62,33 @@ object DeviceLocationHelper {
     }
 
     /**
-     * 3-tier resilient location detection:
+     * 3-tier non-blocking location detection running strictly on Dispatchers.IO:
      * 1) Google Play Services FusedLocationProviderClient (Wi-Fi/Cell/GPS)
-     * 2) Native Android LocationManager (Network/GPS/Fused/LastKnown)
+     * 2) Native Android LocationManager (Network/GPS/Fused/LastKnown) on background thread
      * 3) HTTPS IP geolocation fallback (if device GPS toggle is off or indoors with no fix)
      */
     @SuppressLint("MissingPermission")
-    suspend fun detectCurrentLocation(context: Context): DetectedLocation? {
-        if (hasLocationPermission(context)) {
-            val fused = withTimeoutOrNull(7000L) { getFusedLocation(context) }
+    suspend fun detectCurrentLocation(context: Context): DetectedLocation? = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        if (hasLocationPermission(appContext)) {
+            val fused = withTimeoutOrNull(7500L) { getFusedLocation(appContext) }
             if (fused != null) {
-                val label = resolveCityLabel(context, fused.latitude, fused.longitude)
-                return DetectedLocation(label, fused.latitude, fused.longitude, "GPS")
+                val (label, iso) = resolveCityAndCountry(appContext, fused.latitude, fused.longitude)
+                return@withContext DetectedLocation(label, fused.latitude, fused.longitude, "GPS", iso)
             }
 
-            val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val manager = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             if (manager != null) {
-                val fresh = withTimeoutOrNull(6500L) { requestManagerLocation(context, manager) }
+                val fresh = withTimeoutOrNull(6500L) { requestManagerLocation(manager) }
                 val chosen = fresh ?: bestLastKnownLocation(manager)
                 if (chosen != null) {
-                    val label = resolveCityLabel(context, chosen.latitude, chosen.longitude)
-                    return DetectedLocation(label, chosen.latitude, chosen.longitude, "GPS")
+                    val (label, iso) = resolveCityAndCountry(appContext, chosen.latitude, chosen.longitude)
+                    return@withContext DetectedLocation(label, chosen.latitude, chosen.longitude, "GPS", iso)
                 }
             }
         }
 
-        // Tier 3: Network IP geolocation fallback so location never fails silently or shows an error
-        return fetchIpFallbackLocation()
+        fetchIpFallbackLocation()
     }
 
     @SuppressLint("MissingPermission")
@@ -94,17 +99,29 @@ object DeviceLocationHelper {
                 val cts = CancellationTokenSource()
                 cont.invokeOnCancellation { cts.cancel() }
                 client.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cts.token)
-                    .addOnSuccessListener { loc -> if (cont.isActive) cont.resume(loc) }
-                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
-                    .addOnCanceledListener { if (cont.isActive) cont.resume(null) }
+                    .addOnSuccessListener(locationCallbackExecutor) { loc ->
+                        if (cont.isActive) cont.resume(loc)
+                    }
+                    .addOnFailureListener(locationCallbackExecutor) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                    .addOnCanceledListener(locationCallbackExecutor) {
+                        if (cont.isActive) cont.resume(null)
+                    }
             }
             if (current != null) return current
 
             suspendCancellableCoroutine { cont ->
                 client.lastLocation
-                    .addOnSuccessListener { loc -> if (cont.isActive) cont.resume(loc) }
-                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
-                    .addOnCanceledListener { if (cont.isActive) cont.resume(null) }
+                    .addOnSuccessListener(locationCallbackExecutor) { loc ->
+                        if (cont.isActive) cont.resume(loc)
+                    }
+                    .addOnFailureListener(locationCallbackExecutor) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                    .addOnCanceledListener(locationCallbackExecutor) {
+                        if (cont.isActive) cont.resume(null)
+                    }
             }
         } catch (_: Exception) {
             null
@@ -136,7 +153,6 @@ object DeviceLocationHelper {
 
     @SuppressLint("MissingPermission")
     private suspend fun requestManagerLocation(
-        context: Context,
         manager: LocationManager
     ): Location? {
         val provider = when {
@@ -155,7 +171,7 @@ object DeviceLocationHelper {
                     manager.getCurrentLocation(
                         provider,
                         signal,
-                        ContextCompat.getMainExecutor(context)
+                        locationCallbackExecutor
                     ) { location ->
                         if (cont.isActive) cont.resume(location)
                     }
@@ -163,9 +179,11 @@ object DeviceLocationHelper {
                     if (cont.isActive) cont.resume(null)
                 }
             } else {
+                val handlerThread = HandlerThread("LocWorkerThread").apply { start() }
                 val listener = object : LocationListener {
                     override fun onLocationChanged(location: Location) {
                         try { manager.removeUpdates(this) } catch (_: Exception) {}
+                        handlerThread.quitSafely()
                         if (cont.isActive) cont.resume(location)
                     }
 
@@ -174,11 +192,13 @@ object DeviceLocationHelper {
                 }
                 cont.invokeOnCancellation {
                     try { manager.removeUpdates(listener) } catch (_: Exception) {}
+                    handlerThread.quitSafely()
                 }
                 try {
                     @Suppress("DEPRECATION")
-                    manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+                    manager.requestSingleUpdate(provider, listener, handlerThread.looper)
                 } catch (_: Exception) {
+                    handlerThread.quitSafely()
                     if (cont.isActive) cont.resume(null)
                 }
             }
@@ -197,20 +217,20 @@ object DeviceLocationHelper {
                 val lon = json.optDouble("longitude", Double.NaN)
                 if (lat.isNaN() || lon.isNaN()) return@use null
                 val city = json.optString("city", "").ifBlank { json.optString("region", "") }
+                val iso = json.optString("country_code", "PK").ifBlank { "PK" }
                 val label = if (city.isNotBlank()) "My Home ($city)" else "My Home"
-                DetectedLocation(label, lat, lon, "Network")
+                DetectedLocation(label, lat, lon, "Network", iso)
             }
         } catch (_: Exception) {
             null
         }
     }
 
-    private suspend fun resolveCityLabel(
+    private suspend fun resolveCityAndCountry(
         context: Context,
         lat: Double,
         lon: Double
-    ): String = withContext(Dispatchers.IO) {
-        // 1. Android Geocoder
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
         if (Geocoder.isPresent()) {
             try {
                 val geocoder = Geocoder(context, Locale.getDefault())
@@ -229,14 +249,14 @@ object DeviceLocationHelper {
                 val city = address?.locality
                     ?: address?.subAdminArea
                     ?: address?.adminArea
+                val iso = address?.countryCode?.takeIf { it.isNotBlank() } ?: "PK"
                 if (!city.isNullOrBlank()) {
-                    return@withContext "My Home ($city)"
+                    return@withContext ("My Home ($city)" to iso)
                 }
             } catch (_: Exception) {
             }
         }
 
-        // 2. HTTPS reverse geocode fallback
         try {
             val url = String.format(
                 Locale.US,
@@ -253,8 +273,9 @@ object DeviceLocationHelper {
                         val place = json.optString("city", "")
                             .ifBlank { json.optString("locality", "") }
                             .ifBlank { json.optString("principalSubdivision", "") }
+                        val iso = json.optString("countryCode", "PK").ifBlank { "PK" }
                         if (place.isNotBlank()) {
-                            return@withContext "My Home ($place)"
+                            return@withContext ("My Home ($place)" to iso)
                         }
                     }
                 }
@@ -262,6 +283,6 @@ object DeviceLocationHelper {
         } catch (_: Exception) {
         }
 
-        "My Home"
+        "My Home" to "PK"
     }
 }

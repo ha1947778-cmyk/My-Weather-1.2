@@ -338,7 +338,47 @@
   .smog-lbl { font-size: 9.5px; color: var(--text-muted); margin-top: 2px; }
   .smog-note { margin-top: 6px; font-size: 9.5px; color: var(--accent-secondary); display: flex; justify-content: space-between; }
 
-  /* Fuel */
+  /* Fuel & Petrol Rate Pills */
+  .petrol-pill-row { display: flex; align-items: center; justify-content: flex-start; gap: 6px; margin-top: -2px; }
+  .petrol-rate-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--card-bg-strong);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: var(--pill-radius);
+    padding: 5px 11px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent-primary);
+    box-shadow: var(--shell-shadow);
+    font-variant-numeric: tabular-nums;
+  }
+  .petrol-rate-pill .petrol-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent-emerald); flex-shrink: 0;
+  }
+  .wc-fuel-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    margin-top: 4px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #7dd3fc;
+    font-variant-numeric: tabular-nums;
+  }
+  .wc-clock-chip {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: #ffffff;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .pill-btn.is-loading, .btn-modal.is-loading, .gps-pin-btn.is-loading, .mini-btn.is-loading {
+    opacity: 0.7;
+    pointer-events: none;
+  }
+
   .fuel-rates-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 7px; }
   .fuel-rate-box { background: var(--tile-bg); border: 1px solid transparent; border-radius: var(--chip-radius); padding: 8px 10px; cursor: pointer; }
   .fuel-rate-box.selected { border-color: var(--accent-primary); background: rgba(56, 189, 248, 0.14); }
@@ -387,7 +427,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 14px 16px 12px;
+    padding: max(14px, env(safe-area-inset-top)) 16px 12px;
+    min-height: 54px;
     background: rgba(11, 18, 34, 0.96);
     border-bottom: 1px solid rgba(255, 255, 255, 0.12);
     flex-shrink: 0;
@@ -400,11 +441,11 @@
     border: 1px solid rgba(255, 255, 255, 0.16);
     color: #ffffff;
     border-radius: 999px;
-    padding: 7px 13px;
+    padding: 7px 14px;
     font-size: 12px;
     font-weight: 700;
     cursor: pointer;
-    min-height: 36px;
+    min-height: 44px;
   }
   .fs-title {
     font-size: 15px;
@@ -457,12 +498,12 @@
   }
   .search-row { display: flex; gap: 8px; margin-bottom: 10px; }
   .search-row input { flex: 1; background: #0c1424; border: 1px solid rgba(255,255,255,0.22); border-radius: 12px; padding: 11px 12px; color: #fff; font-size: 13px; outline: none; }
-  .search-row button { background: #0284c7; border: 1px solid #38bdf8; color: #fff; border-radius: 12px; padding: 0 16px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+  .search-row button { background: #0284c7; border: 1px solid #38bdf8; color: #fff; border-radius: 12px; padding: 0 16px; font-size: 12.5px; font-weight: 700; cursor: pointer; min-height: 44px; }
   .city-result-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
   .city-item {
-    display: flex; justify-content: space-between; align-items: center;
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
     background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
-    border-radius: 13px; padding: 12px 14px; cursor: pointer; text-align: left; color: #fff;
+    border-radius: 13px; padding: 12px 14px; cursor: pointer; text-align: left; color: #fff; min-height: 48px;
   }
   .city-item-name { font-size: 13px; font-weight: 700; }
   .city-item-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 2px; }
@@ -557,6 +598,14 @@
       </div>
     </div>
 
+    <!-- 2b. Compact Auto-Hiding Petrol Rate Pill (hidden automatically when unavailable or >48h stale) -->
+    <div id="weatherPetrolPillRow" class="petrol-pill-row" style="display:none;">
+      <div id="weatherPetrolPill" class="petrol-rate-pill">
+        <span class="petrol-dot"></span>
+        <span id="weatherPetrolPillText"></span>
+      </div>
+    </div>
+
     <!-- 3. Metrics Strip -->
     <div class="metrics-strip">
       <div class="metric-box">
@@ -578,7 +627,6 @@
       <div class="card-header">
         <div class="card-title-wrap">
           <span class="card-title">Next 12 Hours</span>
-          <span class="card-subtitle">15m Check</span>
         </div>
         <button id="openAllWeatherBtn" type="button" class="mini-btn">All Weather</button>
       </div>
@@ -615,41 +663,40 @@
         </div>
       </div>
       <div class="smog-note">
-        <span id="calibrationText">Punjab Smog Calibration Active</span>
+        <span id="calibrationText">Smog &amp; Visibility Calibration</span>
         <span id="lastSyncText">Cached</span>
       </div>
     </div>
 
-    <!-- 7. Pakistan Fuel Rate -->
-    <div class="glass-card">
+    <!-- 7. Daily Auto-Updated Fuel Rate Card (auto-hidden if unfetchable or >48h stale) -->
+    <div id="fuelRateCard" class="glass-card" style="display:none;">
       <div class="card-header">
         <div class="card-title-wrap">
-          <span class="card-title">Pakistan Fuel</span>
-          <span id="fuelEffective" class="card-subtitle">Dec 2026</span>
+          <span id="fuelCardTitle" class="card-title">Daily Fuel Rate</span>
+          <span id="fuelEffective" class="card-subtitle"></span>
         </div>
-        <button id="editFuelBtn" type="button" class="mini-btn">Edit</button>
       </div>
       <div class="fuel-rates-row">
         <div id="fuelBoxPetrol" class="fuel-rate-box selected" role="button" tabindex="0">
-          <div class="fuel-name">Petrol (Super)</div>
-          <div id="pricePetrol" class="fuel-price">Rs. 312.00/L</div>
+          <div class="fuel-name">Petrol</div>
+          <div id="pricePetrol" class="fuel-price"></div>
         </div>
         <div id="fuelBoxDiesel" class="fuel-rate-box" role="button" tabindex="0">
           <div class="fuel-name">Diesel (HSD)</div>
-          <div id="priceDiesel" class="fuel-price">Rs. 340.00/L</div>
+          <div id="priceDiesel" class="fuel-price"></div>
         </div>
       </div>
       <div class="calc-row">
         <div class="preset-group">
-          <button type="button" class="preset-btn active" data-amount="1000">Rs.1k</button>
-          <button type="button" class="preset-btn" data-amount="3000">Rs.3k</button>
-          <button type="button" class="preset-btn" data-amount="5000">Rs.5k</button>
+          <button type="button" class="preset-btn active" data-amount="1000">1k</button>
+          <button type="button" class="preset-btn" data-amount="3000">3k</button>
+          <button type="button" class="preset-btn" data-amount="5000">5k</button>
         </div>
-        <div id="calcResult" class="calc-result">Rs. 1,000 = 3.21 L</div>
+        <div id="calcResult" class="calc-result"></div>
       </div>
       <div class="pkt-note">
-        <span>12:00 AM PKT Daily Check</span>
-        <span id="pktCheckLabel">Active</span>
+        <span>Auto-Updated Daily Rate</span>
+        <span id="pktCheckLabel">Live</span>
       </div>
     </div>
 
@@ -686,18 +733,24 @@
   <div id="themeStockBody" class="fs-body"></div>
 </div>
 
-<div id="cityModal" class="fs-window" role="dialog" aria-modal="true" aria-label="World weather search">
+<div id="cityModal" class="fs-window" role="dialog" aria-modal="true" aria-label="World Clock and Weather Search">
   <div class="fs-header">
     <button id="closeCityModal" type="button" class="fs-back-btn">&larr; Back</button>
-    <div class="fs-title">World Weather Search</div>
+    <div class="fs-title">World Clock &amp; Cities</div>
   </div>
   <div class="fs-body">
     <button id="detectGpsBtn" type="button" class="gps-pin-btn">Auto-Detect My Current GPS as My Home</button>
+    <div id="worldClockFuelBanner" class="settings-card" style="display:none;margin-bottom:10px;padding:10px 12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span id="worldClockFuelCity" style="font-size:12px;font-weight:700;color:#fff;"></span>
+        <span id="worldClockFuelRate" class="wc-fuel-pill" style="margin-top:0;"></span>
+      </div>
+    </div>
     <div class="search-row">
       <input id="citySearchInput" type="text" placeholder="Search any city in any country..." />
       <button id="citySearchGo" type="button">Search</button>
     </div>
-    <div id="citySearchHint" class="card-subtitle" style="margin-bottom:8px;">Quick Cities &amp; My Home (Widget stays locked to My Home)</div>
+    <div id="citySearchHint" class="card-subtitle" style="margin-bottom:8px;">Saved Cities &amp; World Clock</div>
     <div id="cityResults" class="city-result-list"></div>
   </div>
 </div>
@@ -710,33 +763,6 @@
   <div id="allWeatherBody" class="fs-body"></div>
 </div>
 
-<div id="fuelModal" class="fs-window" role="dialog" aria-modal="true" aria-label="Edit fuel rates">
-  <div class="fs-header">
-    <button id="btnFuelCancel" type="button" class="fs-back-btn">&larr; Back</button>
-    <div class="fs-title">Pakistan Fuel Rates</div>
-  </div>
-  <div class="fs-body">
-    <div class="settings-card">
-      <div class="field-group">
-        <label for="inputPetrol">Petrol (Super) Rs./L</label>
-        <input id="inputPetrol" type="number" step="0.01" min="1" />
-      </div>
-      <div class="field-group">
-        <label for="inputDiesel">Diesel (HSD) Rs./L</label>
-        <input id="inputDiesel" type="number" step="0.01" min="1" />
-      </div>
-      <div class="field-group">
-        <label for="inputFuelDate">Effective Label</label>
-        <input id="inputFuelDate" type="text" maxlength="24" />
-      </div>
-      <div class="modal-actions">
-        <button id="btnFuelReset" type="button" class="btn-modal btn-reset">Reset Official</button>
-        <button id="btnFuelSave" type="button" class="btn-modal btn-save">Save Rates</button>
-      </div>
-    </div>
-  </div>
-</div>
-
 <div id="settingsModal" class="fs-window" role="dialog" aria-modal="true" aria-label="App Settings">
   <div class="fs-header">
     <button id="closeSettingsModal" type="button" class="fs-back-btn">&larr; Back</button>
@@ -745,12 +771,12 @@
   <div class="fs-body">
     <div class="settings-card">
       <h3>My Weather Release &amp; Updates</h3>
-      <p id="settingsVersionText">Version 1.0 (Signed Android Release)</p>
+      <p id="settingsVersionText">Version 1.0.0</p>
       <button id="openUpdaterFromSettingsBtn" type="button" class="btn-modal btn-save" style="width:100%;">Check for Updates</button>
     </div>
     <div class="settings-card">
       <h3>Home Location &amp; Sync</h3>
-      <p>Your Home Screen Widget remains locked to your pinned My Home coordinates and checks weather every 15 minutes.</p>
+      <p>Your Home Screen Widget stays synced with your pinned location.</p>
       <button id="settingsRedetectGpsBtn" type="button" class="btn-modal btn-reset" style="width:100%;">Re-Detect My Home GPS</button>
     </div>
     <div class="signature-footer" style="margin-top: 16px;">Made by Hamza</div>
@@ -761,9 +787,8 @@
 (function () {
   "use strict";
 
-  var OFFICIAL_PETROL = 312.00;
-  var OFFICIAL_DIESEL = 340.00;
-  var OFFICIAL_DATE = "Dec 2026";
+  var FUEL_STALE_LIMIT_MS = 48 * 60 * 60 * 1000;
+  var SAFE_CLICK_DEBOUNCE_MS = 450;
 
   var THEME_CATALOG = [
     { cat: "Simple", id: "obsidian", name: "Obsidian Matte", tag: "Clean Dark · Minimal Icons", iconStyle: "minimal", anim: "minimal_stars", swatch: "linear-gradient(135deg,#111a2e,#38bdf8)" },
@@ -786,21 +811,21 @@
   for (var ti = 0; ti < THEME_CATALOG.length; ti++) THEME_MAP[THEME_CATALOG[ti].id] = THEME_CATALOG[ti];
 
   var PRESET_CITIES = [
-    { id: "my_home", name: "My Home", country: "Pinned GPS", lat: 32.172080, lon: 72.375561, timezone: "Asia/Karachi" },
-    { id: "lahore", name: "Lahore", country: "Pakistan", lat: 31.5204, lon: 74.3587, timezone: "Asia/Karachi" },
-    { id: "islamabad", name: "Islamabad", country: "Pakistan", lat: 33.6844, lon: 73.0479, timezone: "Asia/Karachi" },
-    { id: "karachi", name: "Karachi", country: "Pakistan", lat: 24.8607, lon: 67.0011, timezone: "Asia/Karachi" },
-    { id: "dubai", name: "Dubai", country: "UAE", lat: 25.2048, lon: 55.2708, timezone: "Asia/Dubai" },
-    { id: "makkah", name: "Makkah", country: "Saudi Arabia", lat: 21.4225, lon: 39.8262, timezone: "Asia/Riyadh" },
-    { id: "london", name: "London", country: "United Kingdom", lat: 51.5074, lon: -0.1278, timezone: "Europe/London" },
-    { id: "new_york", name: "New York", country: "United States", lat: 40.7128, lon: -74.0060, timezone: "America/New_York" },
-    { id: "tokyo", name: "Tokyo", country: "Japan", lat: 35.6762, lon: 139.6503, timezone: "Asia/Tokyo" }
+    { id: "my_home", name: "My Home", country: "Pinned GPS", countryCode: "PK", lat: 32.172080, lon: 72.375561, timezone: "Asia/Karachi" },
+    { id: "lahore", name: "Lahore", country: "Pakistan", countryCode: "PK", lat: 31.5204, lon: 74.3587, timezone: "Asia/Karachi" },
+    { id: "gujranwala", name: "Gujranwala", country: "Pakistan", countryCode: "PK", lat: 32.1877, lon: 74.1945, timezone: "Asia/Karachi" },
+    { id: "islamabad", name: "Islamabad", country: "Pakistan", countryCode: "PK", lat: 33.6844, lon: 73.0479, timezone: "Asia/Karachi" },
+    { id: "karachi", name: "Karachi", country: "Pakistan", countryCode: "PK", lat: 24.8607, lon: 67.0011, timezone: "Asia/Karachi" },
+    { id: "dubai", name: "Dubai", country: "UAE", countryCode: "AE", lat: 25.2048, lon: 55.2708, timezone: "Asia/Dubai" },
+    { id: "makkah", name: "Makkah", country: "Saudi Arabia", countryCode: "SA", lat: 21.4225, lon: 39.8262, timezone: "Asia/Riyadh" },
+    { id: "london", name: "London", country: "United Kingdom", countryCode: "GB", lat: 51.5074, lon: -0.1278, timezone: "Europe/London" },
+    { id: "new_york", name: "New York", country: "United States", countryCode: "US", lat: 40.7128, lon: -74.0060, timezone: "America/New_York" },
+    { id: "tokyo", name: "Tokyo", country: "Japan", countryCode: "JP", lat: 35.6762, lon: 139.6503, timezone: "Asia/Tokyo" }
   ];
 
   var STORAGE_CLOCK_24 = "pk_widget_clock_24h";
   var STORAGE_ACTIVE_CITY = "pk_widget_active_city_obj";
   var STORAGE_HOME_CITY = "pk_widget_home_city_obj";
-  var STORAGE_FUEL = "pk_widget_fuel_rates";
   var STORAGE_WALLPAPER = "pk_widget_wallpaper_id";
   var STORAGE_WX_PREFIX = "pk_widget_wx_v2_";
 
@@ -811,15 +836,20 @@
     wallpaper: "obsidian",
     fuelType: "petrol",
     calcAmount: 1000,
-    petrolPrice: OFFICIAL_PETROL,
-    dieselPrice: OFFICIAL_DIESEL,
-    fuelDate: OFFICIAL_DATE,
-    pktCheckDate: "",
+    petrolPrice: 0,
+    dieselPrice: 0,
+    fuelDate: "",
+    fuelCurrencyCode: "PKR",
+    fuelCurrencySymbol: "Rs.",
+    fuelCountryCode: "PK",
+    fuelFetchedAtMillis: 0,
+    fuelValid: false,
     activeCity: PRESET_CITIES[0],
     homeCity: PRESET_CITIES[0],
     currentData: null,
     syncing: false,
-    modalStack: []
+    modalStack: [],
+    pendingFuelCallbacks: {}
   };
 
   function el(id) { return document.getElementById(id); }
@@ -827,6 +857,27 @@
   function readStorage(key, fallback) { try { var v = window.localStorage.getItem(key); return v !== null ? v : fallback; } catch (e) { return fallback; } }
   function writeStorage(key, val) { try { window.localStorage.setItem(key, val); } catch (e) {} }
   function formatNumberComma(num) { var p = ("" + num).split("."); p[0] = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ","); return p.join("."); }
+
+  function safeBindClick(targetEl, handler) {
+    if (!targetEl) return;
+    var lastTap = 0;
+    targetEl.onclick = function (evt) {
+      var now = Date.now();
+      if (now - lastTap < SAFE_CLICK_DEBOUNCE_MS) return;
+      lastTap = now;
+      try {
+        handler(evt, targetEl);
+      } catch (e) {}
+    };
+  }
+
+  function showLoadingBrief(buttonEl, durationMs) {
+    if (!buttonEl) return;
+    buttonEl.classList.add("is-loading");
+    setTimeout(function () {
+      try { buttonEl.classList.remove("is-loading"); } catch (e) {}
+    }, durationMs || 650);
+  }
 
   /* Full-Screen Window Navigation Stack & Android Back Bridge */
   function notifyNativeModalState() {
@@ -1772,6 +1823,7 @@
       if (window.AndroidBridge && typeof window.AndroidBridge.syncHomeWeather === "function") {
         window.AndroidBridge.syncHomeWeather(JSON.stringify({
           cityName: state.homeCity.name, lat: state.homeCity.lat, lon: state.homeCity.lon,
+          countryCode: state.homeCity.countryCode || "PK",
           temp: Math.round(data.temp), hi: Math.round(data.hi), lo: Math.round(data.lo),
           humidity: Math.round(data.humidity), wind: Math.round(data.wind),
           cond: data.cond, theme: themeKey, isNight: !!nightFlag, calibrated: !!data.calibrated,
@@ -1785,7 +1837,14 @@
     try {
       if (window.AndroidBridge && typeof window.AndroidBridge.syncFuelAndClock === "function") {
         window.AndroidBridge.syncFuelAndClock(JSON.stringify({
-          petrol: state.petrolPrice, diesel: state.dieselPrice, fuelDate: state.fuelDate, is24h: state.is24h
+          petrol: state.fuelValid ? state.petrolPrice : 0,
+          diesel: state.fuelValid ? state.dieselPrice : 0,
+          fuelDate: state.fuelDate,
+          currencyCode: state.fuelCurrencyCode,
+          currencySymbol: state.fuelCurrencySymbol,
+          countryCode: state.fuelCountryCode,
+          fetchedAtMillis: state.fuelValid ? state.fuelFetchedAtMillis : 0,
+          is24h: state.is24h
         }));
       }
     } catch (e) {}
@@ -1797,28 +1856,137 @@
     txt.textContent = state.syncing ? "Sync" : (online ? "Live" : "Offline");
   }
 
-  function getCurrentPktDateStr() {
-    try { return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Karachi", day: "numeric", month: "short", year: "numeric" }).format(new Date()); }
-    catch (e) { return OFFICIAL_DATE; }
+  function formatCurrencyUnit(symbol, code, price) {
+    var dec = (code === "JPY" || code === "KRW") ? 0 : 2;
+    var sep = (symbol === "$" || symbol === "£" || symbol === "€" || symbol === "¥" || symbol === "₹") ? "" : " ";
+    return symbol + sep + Number(price).toFixed(dec) + "/L";
+  }
+
+  function isFuelQuoteFresh(quote) {
+    if (!quote || !(quote.petrolPrice > 0) || !(quote.fetchedAtMillis > 0)) return false;
+    return (Date.now() - quote.fetchedAtMillis) <= FUEL_STALE_LIMIT_MS;
   }
 
   function renderFuel() {
-    el("pricePetrol").textContent = "Rs. " + state.petrolPrice.toFixed(2) + "/L";
-    el("priceDiesel").textContent = "Rs. " + state.dieselPrice.toFixed(2) + "/L";
-    el("fuelEffective").textContent = state.fuelDate;
-    el("fuelBoxPetrol").className = state.fuelType === "petrol" ? "fuel-rate-box selected" : "fuel-rate-box";
-    el("fuelBoxDiesel").className = state.fuelType === "diesel" ? "fuel-rate-box selected" : "fuel-rate-box";
-    var rate = state.fuelType === "petrol" ? state.petrolPrice : state.dieselPrice;
-    el("calcResult").textContent = "Rs. " + formatNumberComma(state.calcAmount) + " = " + (rate > 0 ? (state.calcAmount / rate).toFixed(2) : "0.00") + " L";
-    el("pktCheckLabel").textContent = state.pktCheckDate ? ("Checked " + state.pktCheckDate) : ("PKT " + getCurrentPktDateStr());
-    pushFuelAndClockToAndroid();
+    var pillRow = el("weatherPetrolPillRow");
+    var pillText = el("weatherPetrolPillText");
+    var card = el("fuelRateCard");
+    var fresh = state.petrolPrice > 0 && state.fetchedAtValid();
+
+    if (!fresh) {
+      if (pillRow) pillRow.style.display = "none";
+      if (card) card.style.display = "none";
+      return;
+    }
+
+    var petrolText = formatCurrencyUnit(state.fuelCurrencySymbol, state.fuelCurrencyCode, state.petrolPrice);
+    if (pillRow && pillText) {
+      pillText.textContent = "Petrol: " + petrolText;
+      pillRow.style.display = "flex";
+    }
+    if (card) {
+      card.style.display = "block";
+      el("fuelCardTitle").textContent = (state.activeCity.name || "Local") + " Fuel Rate";
+      el("pricePetrol").textContent = petrolText;
+      var dieselBox = el("fuelBoxDiesel");
+      if (state.dieselPrice > 0) {
+        dieselBox.style.display = "block";
+        el("priceDiesel").textContent = formatCurrencyUnit(state.fuelCurrencySymbol, state.fuelCurrencyCode, state.dieselPrice);
+      } else {
+        dieselBox.style.display = "none";
+        state.fuelType = "petrol";
+      }
+      el("fuelEffective").textContent = state.fuelDate || "";
+      el("fuelBoxPetrol").className = state.fuelType === "petrol" ? "fuel-rate-box selected" : "fuel-rate-box";
+      el("fuelBoxDiesel").className = state.fuelType === "diesel" ? "fuel-rate-box selected" : "fuel-rate-box";
+      var rate = (state.fuelType === "diesel" && state.dieselPrice > 0) ? state.dieselPrice : state.petrolPrice;
+      var sym = state.fuelCurrencySymbol;
+      var sep = (sym === "$" || sym === "£" || sym === "€" || sym === "¥" || sym === "₹") ? "" : " ";
+      el("calcResult").textContent = sym + sep + formatNumberComma(state.calcAmount) + " = " + (rate > 0 ? (state.calcAmount / rate).toFixed(2) : "0.00") + " L";
+      el("pktCheckLabel").textContent = state.fuelDate ? ("Updated " + state.fuelDate) : "Live";
+    }
   }
 
-  /* 5. Open-Meteo Sync */
+  state.fetchedAtValid = function () {
+    return !!(state.fuelValid && state.petrolPrice > 0 && state.fuelFetchedAtMillis > 0 &&
+      (Date.now() - state.fuelFetchedAtMillis) <= FUEL_STALE_LIMIT_MS);
+  };
+
+  window.onAndroidFuelPriceLoaded = function (requestId, quote) {
+    try {
+      var cb = state.pendingFuelCallbacks[requestId];
+      if (cb) {
+        delete state.pendingFuelCallbacks[requestId];
+        cb(quote);
+        return;
+      }
+      if (requestId === "active_city_sync" || requestId === "home_sync") {
+        if (isFuelQuoteFresh(quote)) {
+          state.petrolPrice = Number(quote.petrolPrice);
+          state.dieselPrice = quote.dieselPrice ? Number(quote.dieselPrice) : 0;
+          state.fuelDate = quote.effectiveDate || "";
+          state.fuelCurrencyCode = quote.currencyCode || "PKR";
+          state.fuelCurrencySymbol = quote.currencySymbol || "Rs.";
+          state.fuelCountryCode = quote.countryCode || "PK";
+          state.fuelFetchedAtMillis = Number(quote.fetchedAtMillis);
+          state.fuelValid = true;
+        } else {
+          state.petrolPrice = 0;
+          state.dieselPrice = 0;
+          state.fuelValid = false;
+        }
+        renderFuel();
+      }
+    } catch (e) {}
+  };
+
+  function requestFuelForActiveCity(cityObj) {
+    if (!cityObj) return;
+    if (window.AndroidBridge && typeof window.AndroidBridge.requestFuelPriceForLocation === "function") {
+      try {
+        var reqId = cityObj.id === "my_home" ? "home_sync" : "active_city_sync";
+        window.AndroidBridge.requestFuelPriceForLocation(
+          reqId,
+          cityObj.countryCode || "",
+          cityObj.name || ""
+        );
+      } catch (e) {
+        state.fuelValid = false;
+        renderFuel();
+      }
+    } else {
+      state.fuelValid = false;
+      renderFuel();
+    }
+  }
+
+  function requestFuelForWorldClockItem(cityObj, badgeEl) {
+    if (!cityObj || !badgeEl) return;
+    if (!window.AndroidBridge || typeof window.AndroidBridge.requestFuelPriceForLocation !== "function") {
+      badgeEl.style.display = "none";
+      return;
+    }
+    var reqId = "wc_" + (cityObj.id || Math.random().toString(36).slice(2)) + "_" + Date.now();
+    state.pendingFuelCallbacks[reqId] = function (quote) {
+      if (isFuelQuoteFresh(quote)) {
+        badgeEl.textContent = quote.formattedPill || ("Petrol: " + formatCurrencyUnit(quote.currencySymbol, quote.currencyCode, quote.petrolPrice));
+        badgeEl.style.display = "inline-flex";
+      } else {
+        badgeEl.style.display = "none";
+      }
+    };
+    try {
+      window.AndroidBridge.requestFuelPriceForLocation(reqId, cityObj.countryCode || "", cityObj.name || "");
+    } catch (e) {
+      badgeEl.style.display = "none";
+    }
+  }
+
+  /* 5. Open-Meteo Sync (Strict 8s Timeout) */
   function xhrGetJson(url, onSuccess, onError) {
     var xhr = new XMLHttpRequest();
     xhr.open("GET", url, true);
-    xhr.timeout = 10000;
+    xhr.timeout = 8000;
     xhr.onreadystatechange = function () {
       if (xhr.readyState === 4) {
         if (xhr.status >= 200 && xhr.status < 300) {
@@ -1968,10 +2136,10 @@
     var cards = body.querySelectorAll(".wp-card");
     for (var k = 0; k < cards.length; k++) {
       (function (card) {
-        card.onclick = function () {
+        safeBindClick(card, function () {
           applyWallpaper(card.getAttribute("data-wp"));
           closeFsWindow("themeModal");
-        };
+        });
       })(cards[k]);
     }
   }
@@ -1990,28 +2158,74 @@
     }
   }
 
-  /* 7. World City Search */
+  /* 7. World Clock & City Search (Dynamically synced with PetrolPriceRepository) */
+  function updateWorldClockFuelBanner(cityObj) {
+    var banner = el("worldClockFuelBanner");
+    var cityLbl = el("worldClockFuelCity");
+    var rateLbl = el("worldClockFuelRate");
+    if (!banner || !cityLbl || !rateLbl || !cityObj) return;
+    banner.style.display = "none";
+    if (!window.AndroidBridge || typeof window.AndroidBridge.requestFuelPriceForLocation !== "function") return;
+    var reqId = "wc_banner_" + Date.now();
+    state.pendingFuelCallbacks[reqId] = function (quote) {
+      if (isFuelQuoteFresh(quote)) {
+        cityLbl.textContent = (cityObj.name || "Selected City") + " (" + (quote.countryCode || "") + ")";
+        rateLbl.textContent = quote.formattedPill || ("Petrol: " + formatCurrencyUnit(quote.currencySymbol, quote.currencyCode, quote.petrolPrice));
+        banner.style.display = "block";
+      } else {
+        banner.style.display = "none";
+      }
+    };
+    try {
+      window.AndroidBridge.requestFuelPriceForLocation(reqId, cityObj.countryCode || "", cityObj.name || "");
+    } catch (e) {
+      banner.style.display = "none";
+    }
+  }
+
   function selectCity(cityObj) {
     state.activeCity = cityObj;
     writeStorage(STORAGE_ACTIVE_CITY, JSON.stringify(cityObj));
     closeFsWindow("cityModal");
     renderWeather(loadCachedOrFallback(cityObj));
     syncCityWeather(true, false);
+    requestFuelForActiveCity(cityObj);
+  }
+
+  function renderWorldCityList(list) {
+    var html = "";
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      var t = getCityTimeParts(c.timezone || "UTC");
+      var hDisp = state.is24h ? pad2(t.h) : pad2((t.h % 12) || 12);
+      var suffix = state.is24h ? "" : (t.h >= 12 ? " PM" : " AM");
+      var badgeId = "wcFuelPill_" + i;
+      html += '<button type="button" class="city-item">' +
+        '<div style="min-width:0;flex:1;">' +
+          '<div class="city-item-name">' + c.name + '</div>' +
+          '<div class="city-item-sub">' + (c.country || "") + '</div>' +
+          '<div id="' + badgeId + '" class="wc-fuel-pill" style="display:none;"></div>' +
+        '</div>' +
+        '<div style="flex-shrink:0;text-align:right;">' +
+          '<div class="wc-clock-chip">' + hDisp + ':' + pad2(t.m) + suffix + '</div>' +
+          '<div class="city-item-sub">' + Number(c.lat).toFixed(2) + ', ' + Number(c.lon).toFixed(2) + '</div>' +
+        '</div>' +
+      '</button>';
+    }
+    var box = el("cityResults");
+    box.innerHTML = html;
+    var btns = box.querySelectorAll(".city-item");
+    for (var j = 0; j < btns.length; j++) {
+      (function (b, c, idx) {
+        safeBindClick(b, function () { selectCity(c); });
+        requestFuelForWorldClockItem(c, el("wcFuelPill_" + idx));
+      })(btns[j], list[j], j);
+    }
   }
 
   function renderPresetCities() {
     var list = [state.homeCity].concat(PRESET_CITIES.slice(1));
-    var html = "";
-    for (var i = 0; i < list.length; i++) {
-      var c = list[i];
-      html += '<button type="button" class="city-item">' +
-        '<div><div class="city-item-name">' + c.name + '</div><div class="city-item-sub">' + (c.country || "") + '</div></div>' +
-        '<span class="city-item-sub">' + Number(c.lat).toFixed(2) + ', ' + Number(c.lon).toFixed(2) + '</span>' +
-      '</button>';
-    }
-    var box = el("cityResults"); box.innerHTML = html;
-    var btns = box.querySelectorAll(".city-item");
-    for (var j = 0; j < btns.length; j++) { (function (b, c) { b.onclick = function () { selectCity(c); }; })(btns[j], list[j]); }
+    renderWorldCityList(list);
   }
 
   function searchWorldCities(query) {
@@ -2022,25 +2236,37 @@
     xhrGetJson(url, function (res) {
       var results = (res && res.results) ? res.results : [];
       if (!results.length) { el("citySearchHint").textContent = "No cities found for \"" + q + "\""; el("cityResults").innerHTML = ""; return; }
-      el("citySearchHint").textContent = "Tap any city for live local time & 10-day forecast";
-      var html = "", mapped = [];
+      el("citySearchHint").textContent = "Tap any city for local time, forecast & fuel rate";
+      var mapped = [];
       for (var i = 0; i < results.length; i++) {
         var r = results[i];
-        var obj = { id: "world_" + r.id, name: r.name, country: (r.admin1 ? r.admin1 + ", " : "") + (r.country || ""), lat: r.latitude, lon: r.longitude, timezone: r.timezone || "UTC" };
-        mapped.push(obj);
-        html += '<button type="button" class="city-item"><div><div class="city-item-name">' + obj.name + '</div><div class="city-item-sub">' + obj.country + ' · ' + obj.timezone + '</div></div><span class="city-item-sub">' + Number(obj.lat).toFixed(2) + ', ' + Number(obj.lon).toFixed(2) + '</span></button>';
+        mapped.push({
+          id: "world_" + r.id,
+          name: r.name,
+          country: (r.admin1 ? r.admin1 + ", " : "") + (r.country || ""),
+          countryCode: r.country_code || "",
+          lat: r.latitude,
+          lon: r.longitude,
+          timezone: r.timezone || "UTC"
+        });
       }
-      var box = el("cityResults"); box.innerHTML = html;
-      var btns = box.querySelectorAll(".city-item");
-      for (var k = 0; k < btns.length; k++) { (function (b, c) { b.onclick = function () { selectCity(c); }; })(btns[k], mapped[k]); }
+      renderWorldCityList(mapped);
     }, function () {
       el("citySearchHint").textContent = "Offline: showing saved cities";
       renderPresetCities();
     });
   }
 
-  window.onAndroidHomeLocationDetected = function (label, lat, lon) {
-    var updatedHome = { id: "my_home", name: label || "My Home", country: "Detected GPS", lat: lat, lon: lon, timezone: "auto" };
+  window.onAndroidHomeLocationDetected = function (label, lat, lon, countryCode) {
+    var updatedHome = {
+      id: "my_home",
+      name: label || "My Home",
+      country: "Detected GPS",
+      countryCode: countryCode || state.homeCity.countryCode || "PK",
+      lat: lat,
+      lon: lon,
+      timezone: "auto"
+    };
     state.homeCity = updatedHome;
     writeStorage(STORAGE_HOME_CITY, JSON.stringify(updatedHome));
     if (state.activeCity.id === "my_home") {
@@ -2048,41 +2274,62 @@
       writeStorage(STORAGE_ACTIVE_CITY, JSON.stringify(updatedHome));
       renderWeather(loadCachedOrFallback(updatedHome));
       syncCityWeather(true, false);
+      requestFuelForActiveCity(updatedHome);
     }
   };
 
   function bindEvents() {
-    el("clockBlock").onclick = function () { state.is24h = !state.is24h; writeStorage(STORAGE_CLOCK_24, state.is24h ? "1" : "0"); updateClock(); pushFuelAndClockToAndroid(); };
-    el("refreshBtn").onclick = function () { syncCityWeather(true, false); };
+    safeBindClick(el("clockBlock"), function () {
+      state.is24h = !state.is24h;
+      writeStorage(STORAGE_CLOCK_24, state.is24h ? "1" : "0");
+      updateClock();
+      pushFuelAndClockToAndroid();
+    });
+    safeBindClick(el("refreshBtn"), function (_, btn) {
+      showLoadingBrief(btn, 750);
+      syncCityWeather(true, false);
+      requestFuelForActiveCity(state.activeCity);
+    });
 
-    el("openCitySearchBtn").onclick = function () {
+    safeBindClick(el("openCitySearchBtn"), function (_, btn) {
+      showLoadingBrief(btn, 450);
       el("citySearchInput").value = "";
-      el("citySearchHint").textContent = "Quick Cities & My Home (Widget stays locked to My Home)";
+      el("citySearchHint").textContent = "Saved Cities & World Clock";
+      updateWorldClockFuelBanner(state.activeCity);
       renderPresetCities();
       openFsWindow("cityModal");
-    };
-    el("closeCityModal").onclick = function () { closeFsWindow("cityModal"); };
-    el("citySearchGo").onclick = function () { searchWorldCities(el("citySearchInput").value); };
+    });
+    safeBindClick(el("closeCityModal"), function () { closeFsWindow("cityModal"); });
+    safeBindClick(el("citySearchGo"), function (_, btn) {
+      showLoadingBrief(btn, 700);
+      searchWorldCities(el("citySearchInput").value);
+    });
     el("citySearchInput").onkeydown = function (e) { if (e.keyCode === 13) searchWorldCities(el("citySearchInput").value); };
-    el("detectGpsBtn").onclick = function () {
+    safeBindClick(el("detectGpsBtn"), function (_, btn) {
+      showLoadingBrief(btn, 900);
       closeFsWindow("cityModal");
       state.activeCity = state.homeCity;
       writeStorage(STORAGE_ACTIVE_CITY, JSON.stringify(state.homeCity));
       if (window.AndroidBridge && typeof window.AndroidBridge.requestDetectHomeGps === "function") {
         window.AndroidBridge.requestDetectHomeGps();
       }
-    };
+    });
 
-    el("openThemesBtn").onclick = function () { openFsWindow("themeModal"); };
-    el("closeThemeModal").onclick = function () { closeFsWindow("themeModal"); };
+    safeBindClick(el("openThemesBtn"), function (_, btn) {
+      showLoadingBrief(btn, 450);
+      openFsWindow("themeModal");
+    });
+    safeBindClick(el("closeThemeModal"), function () { closeFsWindow("themeModal"); });
 
-    el("openAllWeatherBtn").onclick = function () {
+    safeBindClick(el("openAllWeatherBtn"), function (_, btn) {
+      showLoadingBrief(btn, 450);
       renderAllWeatherFullScreen();
       openFsWindow("allWeatherModal");
-    };
-    el("closeAllWeatherModal").onclick = function () { closeFsWindow("allWeatherModal"); };
+    });
+    safeBindClick(el("closeAllWeatherModal"), function () { closeFsWindow("allWeatherModal"); });
 
-    el("openSettingsBtn").onclick = function () {
+    safeBindClick(el("openSettingsBtn"), function (_, btn) {
+      showLoadingBrief(btn, 450);
       try {
         if (window.AndroidBridge && typeof window.AndroidBridge.getAppVersionInfo === "function") {
           var vInfo = JSON.parse(window.AndroidBridge.getAppVersionInfo());
@@ -2090,78 +2337,65 @@
         }
       } catch (e) {}
       openFsWindow("settingsModal");
-    };
-    el("closeSettingsModal").onclick = function () { closeFsWindow("settingsModal"); };
-    el("openUpdaterFromSettingsBtn").onclick = function () {
+    });
+    safeBindClick(el("closeSettingsModal"), function () { closeFsWindow("settingsModal"); });
+    safeBindClick(el("openUpdaterFromSettingsBtn"), function (_, btn) {
+      showLoadingBrief(btn, 900);
       closeFsWindow("settingsModal");
       if (window.AndroidBridge && typeof window.AndroidBridge.openAppUpdater === "function") {
         window.AndroidBridge.openAppUpdater();
       }
-    };
-    el("settingsRedetectGpsBtn").onclick = function () {
+    });
+    safeBindClick(el("settingsRedetectGpsBtn"), function (_, btn) {
+      showLoadingBrief(btn, 900);
       closeFsWindow("settingsModal");
       if (window.AndroidBridge && typeof window.AndroidBridge.requestDetectHomeGps === "function") {
         window.AndroidBridge.requestDetectHomeGps();
       }
-    };
+    });
 
-    el("fuelBoxPetrol").onclick = function () { state.fuelType = "petrol"; renderFuel(); };
-    el("fuelBoxDiesel").onclick = function () { state.fuelType = "diesel"; renderFuel(); };
+    safeBindClick(el("fuelBoxPetrol"), function () { state.fuelType = "petrol"; renderFuel(); });
+    safeBindClick(el("fuelBoxDiesel"), function () { state.fuelType = "diesel"; renderFuel(); });
     var presetBtns = document.querySelectorAll(".preset-btn");
     for (var i = 0; i < presetBtns.length; i++) {
       (function (btn) {
-        btn.onclick = function () {
+        safeBindClick(btn, function () {
           state.calcAmount = parseInt(btn.getAttribute("data-amount"), 10) || 1000;
           for (var j = 0; j < presetBtns.length; j++) presetBtns[j].className = "preset-btn";
           btn.className = "preset-btn active";
           renderFuel();
-        };
+        });
       })(presetBtns[i]);
     }
-    el("editFuelBtn").onclick = function () {
-      el("inputPetrol").value = state.petrolPrice.toFixed(2);
-      el("inputDiesel").value = state.dieselPrice.toFixed(2);
-      el("inputFuelDate").value = state.fuelDate;
-      openFsWindow("fuelModal");
-    };
-    el("btnFuelCancel").onclick = function () { closeFsWindow("fuelModal"); };
-    el("btnFuelReset").onclick = function () {
-      state.petrolPrice = OFFICIAL_PETROL; state.dieselPrice = OFFICIAL_DIESEL; state.fuelDate = OFFICIAL_DATE;
-      writeStorage(STORAGE_FUEL, JSON.stringify({ petrol: state.petrolPrice, diesel: state.dieselPrice, date: state.fuelDate }));
-      renderFuel(); closeFsWindow("fuelModal");
-    };
-    el("btnFuelSave").onclick = function () {
-      var p = parseFloat(el("inputPetrol").value), d = parseFloat(el("inputDiesel").value), dt = el("inputFuelDate").value;
-      if (p > 0) state.petrolPrice = p; if (d > 0) state.dieselPrice = d;
-      if (dt && dt.replace(/\s+/g, "").length > 0) state.fuelDate = dt;
-      writeStorage(STORAGE_FUEL, JSON.stringify({ petrol: state.petrolPrice, diesel: state.dieselPrice, date: state.fuelDate }));
-      renderFuel(); closeFsWindow("fuelModal");
-    };
 
     var modeBtns = document.querySelectorAll(".mode-btn");
     for (var k = 0; k < modeBtns.length; k++) {
       (function (btn) {
-        btn.onclick = function () {
+        safeBindClick(btn, function () {
           state.mode = btn.getAttribute("data-mode");
           for (var m = 0; m < modeBtns.length; m++) modeBtns[m].className = "mode-btn";
           btn.className = "mode-btn active";
           if (state.currentData) renderWeather(state.currentData);
-        };
+        });
       })(modeBtns[k]);
     }
     var dnBtns = document.querySelectorAll(".dn-btn");
     for (var n = 0; n < dnBtns.length; n++) {
       (function (btn) {
-        btn.onclick = function () {
+        safeBindClick(btn, function () {
           state.dayNight = btn.getAttribute("data-dn");
           for (var x = 0; x < dnBtns.length; x++) dnBtns[x].className = "dn-btn";
           btn.className = "dn-btn active";
           if (state.currentData) renderWeather(state.currentData);
-        };
+        });
       })(dnBtns[n]);
     }
 
-    window.addEventListener("online", function () { updateOnlineBadge(); syncCityWeather(true, false); });
+    window.addEventListener("online", function () {
+      updateOnlineBadge();
+      syncCityWeather(true, false);
+      requestFuelForActiveCity(state.activeCity);
+    });
     window.addEventListener("offline", function () { updateOnlineBadge(); });
   }
 
@@ -2171,15 +2405,29 @@
         var seed = JSON.parse(window.AndroidBridge.getHomeSeedJson());
         if (seed) {
           state.homeCity = {
-            id: "my_home", name: seed.cityName || "My Home",
+            id: "my_home",
+            name: seed.cityName || "My Home",
             country: seed.initialized ? "Detected GPS" : "Default Home",
-            lat: seed.lat || 32.172080, lon: seed.lon || 72.375561, timezone: "auto"
+            countryCode: seed.countryCode || "PK",
+            lat: seed.lat || 32.172080,
+            lon: seed.lon || 72.375561,
+            timezone: "auto"
           };
           writeStorage(STORAGE_HOME_CITY, JSON.stringify(state.homeCity));
-          if (seed.petrol > 0) state.petrolPrice = seed.petrol;
-          if (seed.diesel > 0) state.dieselPrice = seed.diesel;
-          if (seed.fuelDate) state.fuelDate = seed.fuelDate;
-          if (seed.pktCheckDate) state.pktCheckDate = seed.pktCheckDate;
+          if (seed.fuelValid && seed.petrol > 0 && seed.fetchedAtMillis > 0) {
+            state.petrolPrice = seed.petrol;
+            state.dieselPrice = seed.diesel || 0;
+            state.fuelDate = seed.fuelDate || "";
+            state.fuelCurrencyCode = seed.currencyCode || "PKR";
+            state.fuelCurrencySymbol = seed.currencySymbol || "Rs.";
+            state.fuelCountryCode = seed.countryCode || "PK";
+            state.fuelFetchedAtMillis = seed.fetchedAtMillis;
+            state.fuelValid = true;
+          } else {
+            state.fuelValid = false;
+            state.petrolPrice = 0;
+            state.dieselPrice = 0;
+          }
           state.is24h = !!seed.is24h;
         }
       }
@@ -2200,14 +2448,6 @@
     var savedClock = readStorage(STORAGE_CLOCK_24, "");
     if (savedClock !== "") state.is24h = savedClock === "1";
 
-    var rawFuel = readStorage(STORAGE_FUEL, "");
-    if (rawFuel) {
-      try {
-        var f = JSON.parse(rawFuel);
-        if (f && f.petrol > 0 && f.diesel > 0) { state.petrolPrice = Number(f.petrol); state.dieselPrice = Number(f.diesel); state.fuelDate = f.date || OFFICIAL_DATE; }
-      } catch (e) {}
-    }
-
     applyWallpaper(readStorage(STORAGE_WALLPAPER, "obsidian"));
     bindEvents();
     updateClock();
@@ -2217,6 +2457,7 @@
     renderWeather(loadCachedOrFallback(state.activeCity));
 
     syncCityWeather(false, false);
+    requestFuelForActiveCity(state.activeCity);
     setInterval(function () { syncCityWeather(false, true); }, 15 * 60 * 1000);
   }
 

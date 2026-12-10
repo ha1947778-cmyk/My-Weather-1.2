@@ -28,15 +28,49 @@ data class WidgetSnapshot(
     val aqi: Int = 264,
     val pm25: Int = 189,
     val visibilityKm: Double = 0.3,
-    val petrolPrice: Double = 312.00,
-    val dieselPrice: Double = 340.00,
-    val fuelDate: String = "Dec 2026",
+    val petrolPrice: Double = 0.0,
+    val dieselPrice: Double = 0.0,
+    val fuelDate: String = "",
     val lastFuelPktCheckDate: String = "",
     val fuelEndpointUrl: String = "",
+    val fuelCurrencyCode: String = "PKR",
+    val fuelCurrencySymbol: String = "Rs.",
+    val fuelCountryCode: String = "PK",
+    val fuelFetchedAtMillis: Long = 0L,
     val is24Hour: Boolean = false,
     val lastUpdatedMillis: Long = 0L,
     val isSyncing: Boolean = false
-)
+) {
+    /**
+     * Strict 48-hour freshness check: returns true only if a real petrol price was fetched
+     * and is less than 48 hours old. Never treats stale or placeholder rates as valid.
+     */
+    fun isFuelRateValid(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        return petrolPrice > 0.0 &&
+            fuelFetchedAtMillis > 0L &&
+            (nowMillis - fuelFetchedAtMillis) <= PetrolPriceRepository.MAX_STALE_MS
+    }
+
+    fun formatPetrolLabel(): String {
+        if (petrolPrice <= 0.0) return ""
+        val decimals = if (fuelCurrencyCode == "JPY" || fuelCurrencyCode == "KRW") 0 else 2
+        val formatted = String.format(Locale.US, "%.${decimals}f", petrolPrice)
+        val sep = if (fuelCurrencySymbol == "$" || fuelCurrencySymbol == "£" ||
+            fuelCurrencySymbol == "€" || fuelCurrencySymbol == "¥" || fuelCurrencySymbol == "₹"
+        ) "" else " "
+        return "$fuelCurrencySymbol$sep$formatted/L"
+    }
+
+    fun formatDieselLabel(): String {
+        if (dieselPrice <= 0.0) return ""
+        val decimals = if (fuelCurrencyCode == "JPY" || fuelCurrencyCode == "KRW") 0 else 2
+        val formatted = String.format(Locale.US, "%.${decimals}f", dieselPrice)
+        val sep = if (fuelCurrencySymbol == "$" || fuelCurrencySymbol == "£" ||
+            fuelCurrencySymbol == "€" || fuelCurrencySymbol == "¥" || fuelCurrencySymbol == "₹"
+        ) "" else " "
+        return "$fuelCurrencySymbol$sep$formatted/L"
+    }
+}
 
 data class CalibratedVisibility(
     val visibilityKm: Double,
@@ -150,12 +184,16 @@ object WidgetPreferences {
     private const val KEY_FUEL_DATE = "fuel_date"
     private const val KEY_FUEL_PKT_CHECK = "fuel_pkt_check_date"
     private const val KEY_FUEL_ENDPOINT = "fuel_endpoint_url"
+    private const val KEY_FUEL_CURRENCY_CODE = "fuel_currency_code"
+    private const val KEY_FUEL_CURRENCY_SYMBOL = "fuel_currency_symbol"
+    private const val KEY_FUEL_COUNTRY_CODE = "fuel_country_code"
+    private const val KEY_FUEL_FETCHED_AT = "fuel_fetched_at"
     private const val KEY_IS_24H = "is_24h"
     private const val KEY_UPDATED_AT = "home_updated_at"
     private const val KEY_SYNCING = "home_is_syncing"
 
     private fun prefs(context: Context): SharedPreferences {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     fun load(context: Context): WidgetSnapshot {
@@ -184,14 +222,18 @@ object WidgetPreferences {
                 p.getLong(KEY_VIS_KM, java.lang.Double.doubleToRawLongBits(0.3))
             ),
             petrolPrice = java.lang.Double.longBitsToDouble(
-                p.getLong(KEY_PETROL, java.lang.Double.doubleToRawLongBits(312.00))
+                p.getLong(KEY_PETROL, java.lang.Double.doubleToRawLongBits(0.0))
             ),
             dieselPrice = java.lang.Double.longBitsToDouble(
-                p.getLong(KEY_DIESEL, java.lang.Double.doubleToRawLongBits(340.00))
+                p.getLong(KEY_DIESEL, java.lang.Double.doubleToRawLongBits(0.0))
             ),
-            fuelDate = p.getString(KEY_FUEL_DATE, "Dec 2026") ?: "Dec 2026",
+            fuelDate = p.getString(KEY_FUEL_DATE, "") ?: "",
             lastFuelPktCheckDate = p.getString(KEY_FUEL_PKT_CHECK, "") ?: "",
             fuelEndpointUrl = p.getString(KEY_FUEL_ENDPOINT, "") ?: "",
+            fuelCurrencyCode = p.getString(KEY_FUEL_CURRENCY_CODE, "PKR") ?: "PKR",
+            fuelCurrencySymbol = p.getString(KEY_FUEL_CURRENCY_SYMBOL, "Rs.") ?: "Rs.",
+            fuelCountryCode = p.getString(KEY_FUEL_COUNTRY_CODE, "PK") ?: "PK",
+            fuelFetchedAtMillis = p.getLong(KEY_FUEL_FETCHED_AT, 0L),
             is24Hour = p.getBoolean(KEY_IS_24H, false),
             lastUpdatedMillis = p.getLong(KEY_UPDATED_AT, 0L),
             isSyncing = p.getBoolean(KEY_SYNCING, false)
@@ -221,13 +263,23 @@ object WidgetPreferences {
             .putString(KEY_FUEL_DATE, snapshot.fuelDate)
             .putString(KEY_FUEL_PKT_CHECK, snapshot.lastFuelPktCheckDate)
             .putString(KEY_FUEL_ENDPOINT, snapshot.fuelEndpointUrl)
+            .putString(KEY_FUEL_CURRENCY_CODE, snapshot.fuelCurrencyCode)
+            .putString(KEY_FUEL_CURRENCY_SYMBOL, snapshot.fuelCurrencySymbol)
+            .putString(KEY_FUEL_COUNTRY_CODE, snapshot.fuelCountryCode)
+            .putLong(KEY_FUEL_FETCHED_AT, snapshot.fuelFetchedAtMillis)
             .putBoolean(KEY_IS_24H, snapshot.is24Hour)
             .putLong(KEY_UPDATED_AT, snapshot.lastUpdatedMillis)
             .putBoolean(KEY_SYNCING, snapshot.isSyncing)
             .apply()
     }
 
-    fun saveHomeCoordinates(context: Context, cityName: String, lat: Double, lon: Double) {
+    fun saveHomeCoordinates(
+        context: Context,
+        cityName: String,
+        lat: Double,
+        lon: Double,
+        countryCode: String? = null
+    ) {
         val current = load(context)
         saveHomeSnapshot(
             context,
@@ -235,26 +287,57 @@ object WidgetPreferences {
                 cityName = cityName,
                 latitude = lat,
                 longitude = lon,
-                homeLocationInitialized = true
+                homeLocationInitialized = true,
+                fuelCountryCode = countryCode?.takeIf { it.isNotBlank() } ?: current.fuelCountryCode
             )
         )
     }
 
+    @JvmOverloads
     fun saveFuelSettings(
         context: Context,
         petrolPrice: Double,
         dieselPrice: Double,
         fuelDate: String,
-        pktCheckDate: String? = null
+        pktCheckDate: String? = null,
+        currencyCode: String? = null,
+        currencySymbol: String? = null,
+        countryCode: String? = null,
+        fetchedAtMillis: Long = System.currentTimeMillis()
     ) {
         val editor = prefs(context).edit()
             .putLong(KEY_PETROL, java.lang.Double.doubleToRawLongBits(petrolPrice))
             .putLong(KEY_DIESEL, java.lang.Double.doubleToRawLongBits(dieselPrice))
             .putString(KEY_FUEL_DATE, fuelDate)
-        if (pktCheckDate != null) {
-            editor.putString(KEY_FUEL_PKT_CHECK, pktCheckDate)
-        }
+            .putLong(KEY_FUEL_FETCHED_AT, fetchedAtMillis)
+        if (pktCheckDate != null) editor.putString(KEY_FUEL_PKT_CHECK, pktCheckDate)
+        if (!currencyCode.isNullOrBlank()) editor.putString(KEY_FUEL_CURRENCY_CODE, currencyCode)
+        if (!currencySymbol.isNullOrBlank()) editor.putString(KEY_FUEL_CURRENCY_SYMBOL, currencySymbol)
+        if (!countryCode.isNullOrBlank()) editor.putString(KEY_FUEL_COUNTRY_CODE, countryCode)
         editor.apply()
+    }
+
+    fun saveFuelQuote(context: Context, quote: FuelPriceQuote) {
+        saveFuelSettings(
+            context = context,
+            petrolPrice = quote.petrolPricePerLiter,
+            dieselPrice = quote.dieselPricePerLiter ?: 0.0,
+            fuelDate = quote.effectiveDate,
+            pktCheckDate = quote.effectiveDate,
+            currencyCode = quote.currencyCode,
+            currencySymbol = quote.currencySymbol,
+            countryCode = quote.countryCode,
+            fetchedAtMillis = quote.fetchedAtMillis
+        )
+    }
+
+    fun clearFuelQuote(context: Context) {
+        prefs(context).edit()
+            .putLong(KEY_PETROL, java.lang.Double.doubleToRawLongBits(0.0))
+            .putLong(KEY_DIESEL, java.lang.Double.doubleToRawLongBits(0.0))
+            .putString(KEY_FUEL_DATE, "")
+            .putLong(KEY_FUEL_FETCHED_AT, 0L)
+            .apply()
     }
 
     fun saveClockFormat(context: Context, is24Hour: Boolean) {

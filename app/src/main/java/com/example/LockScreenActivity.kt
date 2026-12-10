@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,14 +34,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BrightnessHigh
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -50,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,11 +64,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.PunjabSmogCalibrator
 import com.example.data.WidgetPreferences
+import com.example.data.WidgetSnapshot
 import com.example.ui.theme.MyApplicationTheme
+import com.example.util.rememberSafeClick
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LockScreenActivity : ComponentActivity() {
 
@@ -96,7 +101,11 @@ class LockScreenActivity : ComponentActivity() {
                 LockScreenDisplay(
                     keepScreenOn = keepScreenOn,
                     onToggleAod = { keepScreenOn = !keepScreenOn },
-                    onExitLockScreen = { finish() }
+                    onExitLockScreen = {
+                        if (!isFinishing && !isDestroyed) {
+                            finish()
+                        }
+                    }
                 )
             }
         }
@@ -110,18 +119,30 @@ fun LockScreenDisplay(
     onExitLockScreen: () -> Unit
 ) {
     val context = LocalContext.current
-    var snapshot by remember { mutableStateOf(WidgetPreferences.load(context)) }
+    val scope = rememberCoroutineScope()
+    var snapshot by remember { mutableStateOf(WidgetSnapshot()) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(Unit) {
+        snapshot = withContext(Dispatchers.IO) { WidgetPreferences.load(context) }
         while (true) {
             nowMillis = System.currentTimeMillis()
             if ((nowMillis / 1000L) % 10L == 0L) {
-                snapshot = WidgetPreferences.load(context)
+                snapshot = withContext(Dispatchers.IO) { WidgetPreferences.load(context) }
             }
             delay(1000L)
         }
     }
+
+    val safeClockToggle = rememberSafeClick {
+        val next = !snapshot.is24Hour
+        snapshot = snapshot.copy(is24Hour = next)
+        scope.launch(Dispatchers.IO) {
+            WidgetPreferences.saveClockFormat(context, next)
+        }
+    }
+    val safeAodToggle = rememberSafeClick(onClick = onToggleAod)
+    val safeExit = rememberSafeClick(onClick = onExitLockScreen)
 
     val infinite = rememberInfiniteTransition(label = "lockscreen_pulse")
     val drift by infinite.animateFloat(
@@ -165,15 +186,16 @@ fun LockScreenDisplay(
     }
 
     val aqiInfo = PunjabSmogCalibrator.aqiSeverity(snapshot.aqi)
+    val showFuelPill = snapshot.isFuelRateValid(nowMillis)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(gradientColors))
             .statusBarsPadding()
+            .displayCutoutPadding()
             .navigationBarsPadding()
     ) {
-        // Subtle animated atmospheric canvas
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
@@ -202,7 +224,6 @@ fun LockScreenDisplay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Lockscreen Bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -212,11 +233,7 @@ fun LockScreenDisplay(
                     shape = RoundedCornerShape(999.dp),
                     color = Color.White.copy(alpha = 0.08f),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                    modifier = Modifier.clickable {
-                        val next = !snapshot.is24Hour
-                        WidgetPreferences.saveClockFormat(context, next)
-                        snapshot = snapshot.copy(is24Hour = next)
-                    }
+                    modifier = Modifier.clickable(onClick = safeClockToggle)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -247,7 +264,7 @@ fun LockScreenDisplay(
                     ),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clickable(onClick = onToggleAod)
+                        .clickable(onClick = safeAodToggle)
                         .testTag("toggle_aod_button")
                 ) {
                     Row(
@@ -271,10 +288,7 @@ fun LockScreenDisplay(
                 }
             }
 
-            // Center Lockscreen Giant Clock + Weather & Smog Summary
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = dateStr.uppercase(Locale.getDefault()),
                     color = Color(0xFFCBD5E1),
@@ -284,9 +298,7 @@ fun LockScreenDisplay(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
-                Row(
-                    verticalAlignment = Alignment.Bottom
-                ) {
+                Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = timeStr,
                         color = Color.White,
@@ -316,7 +328,6 @@ fun LockScreenDisplay(
 
                 Spacer(modifier = Modifier.height(22.dp))
 
-                // Lockscreen Weather Pill
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = Color(0x660B1220),
@@ -384,40 +395,45 @@ fun LockScreenDisplay(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                // Auto-hide fuel pill completely if unavailable or >48h stale
+                if (showFuelPill) {
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                // Lockscreen Compact Fuel Pill
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0x550B1220),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0x550B1220),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lockscreen_fuel_pill")
                     ) {
-                        Text(
-                            text = "Petrol Rs. ${String.format(Locale.US, "%.2f", snapshot.petrolPrice)}/L",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Diesel Rs. ${String.format(Locale.US, "%.2f", snapshot.dieselPrice)}/L",
-                            color = Color(0xFFFBBF24),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Petrol ${snapshot.formatPetrolLabel()}",
+                                color = Color(0xFF38BDF8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (snapshot.dieselPrice > 0.0) {
+                                Text(
+                                    text = "Diesel ${snapshot.formatDieselLabel()}",
+                                    color = Color(0xFFFBBF24),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // Bottom Unlock / Return to App & Signature
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Button(
-                    onClick = onExitLockScreen,
+                    onClick = safeExit,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.White.copy(alpha = 0.12f),

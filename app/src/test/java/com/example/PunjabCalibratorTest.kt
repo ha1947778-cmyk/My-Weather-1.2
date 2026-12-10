@@ -69,7 +69,8 @@ class PunjabCalibratorTest {
         assertEquals(264, defaults.aqi)
         assertEquals(189, defaults.pm25)
         assertEquals(0.3, defaults.visibilityKm, 0.01)
-        assertEquals(312.0, defaults.petrolPrice, 0.01)
-        assertEquals(340.0, defaults.dieselPrice, 0.01)
+        assertEquals(0.0, defaults.petrolPrice, 0.01)
+        assertEquals(0.0, defaults.dieselPrice, 0.01)
+        assertFalse(defaults.isFuelRateValid())
     }
 }

@@ -15,6 +15,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -50,8 +51,10 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -79,16 +82,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.example.data.PetrolPriceRepository
 import com.example.data.WidgetPreferences
 import com.example.location.DeviceLocationHelper
 import com.example.ui.theme.MyApplicationTheme
 import com.example.updater.UpdateManifest
 import com.example.updater.UpdaterDialog
+import com.example.util.WindowInsetsUtil
+import com.example.util.rememberSafeClick
 import com.example.widget.WeatherFuelWidgetProvider
+import com.example.worker.DailyFuelSyncWorker
 import com.example.worker.FuelMidnightSyncWorker
 import com.example.worker.WeatherSyncWorker
+import java.lang.ref.WeakReference
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
@@ -100,19 +114,24 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
 
-        // Schedule 15-min weather auto-check and 12:00 AM PKT daily fuel check
+        // Schedule 15-min weather auto-check & 24h daily fuel check silently in the background
         WeatherSyncWorker.schedulePeriodicSync(applicationContext)
+        DailyFuelSyncWorker.scheduleDailySync(applicationContext)
         FuelMidnightSyncWorker.scheduleNextMidnightPkt(applicationContext)
 
         setContent {
             MyApplicationTheme {
                 WidgetHostScreen(
+                    hostActivity = this,
                     onPinWidgetClick = { requestPinHomeWidget(this) },
                     onOpenLockScreenClick = {
-                        startActivity(Intent(this, LockScreenActivity::class.java))
+                        if (!isFinishing && !isDestroyed) {
+                            startActivity(Intent(this, LockScreenActivity::class.java))
+                        }
                     },
                     onSyncWidgetClick = {
                         WeatherSyncWorker.enqueueImmediateSync(applicationContext)
+                        DailyFuelSyncWorker.enqueueImmediateSync(applicationContext)
                         Toast.makeText(
                             this,
                             "Checking live weather & AQI...",
@@ -125,16 +144,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestPinHomeWidget(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val appWidgetManager = AppWidgetManager.getInstance(context)
-            val provider = ComponentName(context, WeatherFuelWidgetProvider::class.java)
-            if (appWidgetManager.isRequestPinAppWidgetSupported) {
-                appWidgetManager.requestPinAppWidget(provider, null, null)
-                Toast.makeText(
-                    context,
-                    getString(R.string.widget_pinned_toast),
-                    Toast.LENGTH_SHORT
-                ).show()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val appWidgetManager = AppWidgetManager.getInstance(context)
+                val provider = ComponentName(context, WeatherFuelWidgetProvider::class.java)
+                if (appWidgetManager != null && appWidgetManager.isRequestPinAppWidgetSupported) {
+                    appWidgetManager.requestPinAppWidget(provider, null, null)
+                    Toast.makeText(
+                        context,
+                        getString(R.string.widget_pinned_toast),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        getString(R.string.widget_pin_unsupported),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             } else {
                 Toast.makeText(
                     context,
@@ -142,80 +169,146 @@ class MainActivity : ComponentActivity() {
                     Toast.LENGTH_LONG
                 ).show()
             }
-        } else {
-            Toast.makeText(
-                context,
-                getString(R.string.widget_pin_unsupported),
-                Toast.LENGTH_LONG
-            ).show()
+        } catch (_: Exception) {
         }
     }
 }
 
 class AndroidWidgetBridge(
     private val context: Context,
+    hostActivity: ComponentActivity?,
+    private val webViewProvider: () -> WebView?,
     private val onRequestDetectGps: () -> Unit,
     private val onOpenAppUpdater: () -> Unit,
     private val onModalStateChanged: (Boolean) -> Unit
 ) {
+    private val activityRef = WeakReference(hostActivity)
+    private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bridgeExecutor: ExecutorService = Executors.newCachedThreadPool()
+    private val fuelRepo = PetrolPriceRepository(context.applicationContext)
+
     /**
      * Called from WebView ONLY when "My Home" weather is updated so world city searches
      * never overwrite the fixed "My Home" Home Screen Widget.
      */
     @JavascriptInterface
     fun syncHomeWeather(jsonPayload: String) {
-        try {
-            val obj = JSONObject(jsonPayload)
-            val current = WidgetPreferences.load(context)
-            val updated = current.copy(
-                cityName = obj.optString("cityName", current.cityName),
-                latitude = obj.optDouble("lat", current.latitude),
-                longitude = obj.optDouble("lon", current.longitude),
-                homeLocationInitialized = true,
-                tempC = obj.optInt("temp", current.tempC),
-                highC = obj.optInt("hi", current.highC),
-                lowC = obj.optInt("lo", current.lowC),
-                humidity = obj.optInt("humidity", current.humidity),
-                windKmh = obj.optInt("wind", current.windKmh),
-                condition = obj.optString("cond", current.condition),
-                weatherTheme = obj.optString("theme", current.weatherTheme),
-                isNight = obj.optBoolean("isNight", current.isNight),
-                isCalibrated = obj.optBoolean("calibrated", current.isCalibrated),
-                aqi = obj.optInt("aqi", current.aqi),
-                pm25 = obj.optInt("pm25", current.pm25),
-                visibilityKm = obj.optString("visKm", current.visibilityKm.toString())
-                    .toDoubleOrNull() ?: current.visibilityKm,
-                lastUpdatedMillis = System.currentTimeMillis(),
-                isSyncing = false
-            )
-            WidgetPreferences.saveHomeSnapshot(context, updated)
-            WeatherFuelWidgetProvider.updateAllWidgets(context)
-        } catch (_: Exception) {
+        bridgeExecutor.execute {
+            try {
+                val obj = JSONObject(jsonPayload)
+                val current = WidgetPreferences.load(context)
+                val updated = current.copy(
+                    cityName = obj.optString("cityName", current.cityName),
+                    latitude = obj.optDouble("lat", current.latitude),
+                    longitude = obj.optDouble("lon", current.longitude),
+                    homeLocationInitialized = true,
+                    tempC = obj.optInt("temp", current.tempC),
+                    highC = obj.optInt("hi", current.highC),
+                    lowC = obj.optInt("lo", current.lowC),
+                    humidity = obj.optInt("humidity", current.humidity),
+                    windKmh = obj.optInt("wind", current.windKmh),
+                    condition = obj.optString("cond", current.condition),
+                    weatherTheme = obj.optString("theme", current.weatherTheme),
+                    isNight = obj.optBoolean("isNight", current.isNight),
+                    isCalibrated = obj.optBoolean("calibrated", current.isCalibrated),
+                    aqi = obj.optInt("aqi", current.aqi),
+                    pm25 = obj.optInt("pm25", current.pm25),
+                    visibilityKm = obj.optString("visKm", current.visibilityKm.toString())
+                        .toDoubleOrNull() ?: current.visibilityKm,
+                    fuelCountryCode = obj.optString("countryCode", current.fuelCountryCode)
+                        .ifBlank { current.fuelCountryCode },
+                    lastUpdatedMillis = System.currentTimeMillis(),
+                    isSyncing = false
+                )
+                WidgetPreferences.saveHomeSnapshot(context, updated)
+                WeatherFuelWidgetProvider.updateAllWidgets(context)
+            } catch (_: Exception) {
+            }
         }
     }
 
     /**
-     * Syncs Pakistan Fuel Rates & 12h/24h Clock format from the app to WidgetPreferences.
+     * Syncs verified daily Fuel Rates & 12h/24h Clock format from the app to WidgetPreferences.
      */
     @JavascriptInterface
     fun syncFuelAndClock(jsonPayload: String) {
-        try {
-            val obj = JSONObject(jsonPayload)
-            val current = WidgetPreferences.load(context)
-            val petrol = obj.optDouble("petrol", current.petrolPrice)
-            val diesel = obj.optDouble("diesel", current.dieselPrice)
-            val fuelDate = obj.optString("fuelDate", current.fuelDate)
-            val is24h = obj.optBoolean("is24h", current.is24Hour)
-            WidgetPreferences.saveFuelSettings(context, petrol, diesel, fuelDate)
-            WidgetPreferences.saveClockFormat(context, is24h)
-            WeatherFuelWidgetProvider.updateAllWidgets(context)
-        } catch (_: Exception) {
+        bridgeExecutor.execute {
+            try {
+                val obj = JSONObject(jsonPayload)
+                val current = WidgetPreferences.load(context)
+                val is24h = obj.optBoolean("is24h", current.is24Hour)
+                WidgetPreferences.saveClockFormat(context, is24h)
+
+                val petrol = obj.optDouble("petrol", 0.0)
+                val fetchedAt = obj.optLong("fetchedAtMillis", 0L)
+                if (petrol > 0.0 && fetchedAt > 0L) {
+                    val diesel = obj.optDouble("diesel", 0.0)
+                    val fuelDate = obj.optString("fuelDate", current.fuelDate)
+                    val currencyCode = obj.optString("currencyCode", current.fuelCurrencyCode)
+                    val currencySymbol = obj.optString("currencySymbol", current.fuelCurrencySymbol)
+                    val countryCode = obj.optString("countryCode", current.fuelCountryCode)
+                    WidgetPreferences.saveFuelSettings(
+                        context = context,
+                        petrolPrice = petrol,
+                        dieselPrice = diesel,
+                        fuelDate = fuelDate,
+                        pktCheckDate = fuelDate,
+                        currencyCode = currencyCode,
+                        currencySymbol = currencySymbol,
+                        countryCode = countryCode,
+                        fetchedAtMillis = fetchedAt
+                    )
+                }
+                WeatherFuelWidgetProvider.updateAllWidgets(context)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Asynchronously fetches daily petrol rate for any Weather or World Clock city on Dispatchers.IO.
+     * Delivers JSON (or null when unavailable / timed out / >48h stale) cleanly to WebView.
+     */
+    @JavascriptInterface
+    fun requestFuelPriceForLocation(requestId: String, countryCode: String?, cityName: String?) {
+        bridgeScope.launch {
+            val quote = try {
+                fuelRepo.getFuelPriceForLocation(countryCode, cityName)
+            } catch (_: Exception) {
+                null
+            }
+            val payloadJson = if (quote != null && !quote.isExpired()) {
+                if (requestId == "home_sync") {
+                    WidgetPreferences.saveFuelQuote(context, quote)
+                    WeatherFuelWidgetProvider.updateAllWidgets(context)
+                }
+                quote.toJson().toString()
+            } else {
+                "null"
+            }
+
+            val activity = activityRef.get()
+            if (activity != null && (activity.isFinishing || activity.isDestroyed)) {
+                return@launch
+            }
+            val wv = webViewProvider() ?: return@launch
+            val safeReqId = JSONObject.quote(requestId)
+            wv.post {
+                try {
+                    wv.evaluateJavascript(
+                        "if(window.onAndroidFuelPriceLoaded){window.onAndroidFuelPriceLoaded($safeReqId,$payloadJson);}",
+                        null
+                    )
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
     @JavascriptInterface
     fun getHomeSeedJson(): String {
         val s = WidgetPreferences.load(context)
+        val fuelValid = s.isFuelRateValid()
         return JSONObject().apply {
             put("cityName", s.cityName)
             put("lat", s.latitude)
@@ -230,10 +323,15 @@ class AndroidWidgetBridge(
             put("aqi", s.aqi)
             put("pm25", s.pm25)
             put("visKm", s.visibilityKm)
-            put("petrol", s.petrolPrice)
-            put("diesel", s.dieselPrice)
-            put("fuelDate", s.fuelDate)
-            put("pktCheckDate", s.lastFuelPktCheckDate)
+            put("fuelValid", fuelValid)
+            put("petrol", if (fuelValid) s.petrolPrice else 0.0)
+            put("diesel", if (fuelValid) s.dieselPrice else 0.0)
+            put("fuelDate", if (fuelValid) s.fuelDate else "")
+            put("currencyCode", s.fuelCurrencyCode)
+            put("currencySymbol", s.fuelCurrencySymbol)
+            put("countryCode", s.fuelCountryCode)
+            put("fetchedAtMillis", if (fuelValid) s.fuelFetchedAtMillis else 0L)
+            put("pktCheckDate", if (fuelValid) s.lastFuelPktCheckDate else "")
             put("is24h", s.is24Hour)
         }.toString()
     }
@@ -265,6 +363,7 @@ class AndroidWidgetBridge(
 
 @Composable
 fun WidgetHostScreen(
+    hostActivity: ComponentActivity? = null,
     onPinWidgetClick: () -> Unit,
     onOpenLockScreenClick: () -> Unit,
     onSyncWidgetClick: () -> Unit
@@ -276,41 +375,62 @@ fun WidgetHostScreen(
     var showUpdaterDialog by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<UpdateManifest?>(null) }
     var hasOpenWebModal by remember { mutableStateOf(false) }
+    var isBusyLoading by remember { mutableStateOf(false) }
+
+    val isActivityAlive: () -> Boolean = {
+        hostActivity == null || (!hostActivity.isFinishing && !hostActivity.isDestroyed)
+    }
 
     val runGpsDetection: (Boolean) -> Unit = { userInitiated ->
-        scope.launch {
-            val detected = DeviceLocationHelper.detectCurrentLocation(context)
-            if (detected != null) {
-                WidgetPreferences.saveHomeCoordinates(
-                    context = context,
-                    cityName = detected.label,
-                    lat = detected.latitude,
-                    lon = detected.longitude
-                )
-                WeatherSyncWorker.enqueueImmediateSync(context)
-                WeatherFuelWidgetProvider.updateAllWidgets(context)
-                val safeName = JSONObject.quote(detected.label)
-                webViewHolder.get()?.let { wv ->
-                    wv.post {
-                        wv.evaluateJavascript(
-                            "if(window.onAndroidHomeLocationDetected){window.onAndroidHomeLocationDetected($safeName,${detected.latitude},${detected.longitude});}",
-                            null
-                        )
+        if (!isBusyLoading) {
+            isBusyLoading = true
+            scope.launch {
+                try {
+                    val detected = withContext(Dispatchers.IO) {
+                        DeviceLocationHelper.detectCurrentLocation(context)
                     }
+                    if (!isActivityAlive()) return@launch
+                    if (detected != null) {
+                        withContext(Dispatchers.IO) {
+                            WidgetPreferences.saveHomeCoordinates(
+                                context = context,
+                                cityName = detected.label,
+                                lat = detected.latitude,
+                                lon = detected.longitude,
+                                countryCode = detected.countryCode
+                            )
+                            WeatherSyncWorker.enqueueImmediateSync(context)
+                            DailyFuelSyncWorker.enqueueImmediateSync(context)
+                            WeatherFuelWidgetProvider.updateAllWidgets(context)
+                        }
+                        val safeName = JSONObject.quote(detected.label)
+                        val safeCountry = JSONObject.quote(detected.countryCode)
+                        webViewHolder.get()?.let { wv ->
+                            wv.post {
+                                wv.evaluateJavascript(
+                                    "if(window.onAndroidHomeLocationDetected){window.onAndroidHomeLocationDetected($safeName,${detected.latitude},${detected.longitude},$safeCountry);}",
+                                    null
+                                )
+                            }
+                        }
+                        if (userInitiated && isActivityAlive()) {
+                            Toast.makeText(
+                                context,
+                                "${detected.label} (${detected.source})",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } else if (userInitiated && isActivityAlive()) {
+                        Toast.makeText(
+                            context,
+                            "Turn on Location or Internet to detect GPS",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    isBusyLoading = false
                 }
-                if (userInitiated) {
-                    Toast.makeText(
-                        context,
-                        "${detected.label} (${detected.source})",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            } else if (userInitiated) {
-                Toast.makeText(
-                    context,
-                    "Turn on Location or Internet to detect GPS",
-                    Toast.LENGTH_SHORT
-                ).show()
             }
         }
     }
@@ -340,14 +460,22 @@ fun WidgetHostScreen(
     val webView = remember(webViewEpoch) {
         createConfiguredWebView(
             context = context,
+            hostActivity = hostActivity,
+            webViewProvider = { webViewHolder.get() },
             onRequestDetectGps = {
-                ContextCompat.getMainExecutor(context).execute { triggerGpsOrAskPermission(true) }
+                ContextCompat.getMainExecutor(context).execute {
+                    if (isActivityAlive()) triggerGpsOrAskPermission(true)
+                }
             },
             onOpenAppUpdater = {
-                ContextCompat.getMainExecutor(context).execute { showUpdaterDialog = true }
+                ContextCompat.getMainExecutor(context).execute {
+                    if (isActivityAlive()) showUpdaterDialog = true
+                }
             },
             onModalStateChanged = { isOpen ->
-                ContextCompat.getMainExecutor(context).execute { hasOpenWebModal = isOpen }
+                ContextCompat.getMainExecutor(context).execute {
+                    if (isActivityAlive()) hasOpenWebModal = isOpen
+                }
             },
             onRendererGone = { crashedView ->
                 ContextCompat.getMainExecutor(context).execute {
@@ -367,8 +495,6 @@ fun WidgetHostScreen(
         ).also { webViewHolder.set(it) }
     }
 
-    // Intercept Back press when any full-screen modal (Themes, World Weather, All Weather, Settings, Fuel)
-    // is open so Back returns cleanly to the main screen instead of exiting the app.
     BackHandler(enabled = hasOpenWebModal) {
         webView.evaluateJavascript(
             "if(window.closeTopModal){window.closeTopModal();}",
@@ -376,9 +502,8 @@ fun WidgetHostScreen(
         )
     }
 
-    // First-install auto-fetch GPS location for "My Home"
     LaunchedEffect(Unit) {
-        val prefs = WidgetPreferences.load(context)
+        val prefs = withContext(Dispatchers.IO) { WidgetPreferences.load(context) }
         if (!prefs.homeLocationInitialized) {
             triggerGpsOrAskPermission(false)
         } else if (DeviceLocationHelper.hasLocationPermission(context) && prefs.lastUpdatedMillis == 0L) {
@@ -404,6 +529,17 @@ fun WidgetHostScreen(
         )
     }
 
+    val safeGpsClick = rememberSafeClick { triggerGpsOrAskPermission(true) }
+    val safeSyncClick = rememberSafeClick {
+        webView.evaluateJavascript(
+            "var b=document.getElementById('refreshBtn');if(b){b.click();}",
+            null
+        )
+        onSyncWidgetClick()
+    }
+    val safePinWidgetClick = rememberSafeClick(onClick = onPinWidgetClick)
+    val safeLockScreenClick = rememberSafeClick(onClick = onOpenLockScreenClick)
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -419,63 +555,78 @@ fun WidgetHostScreen(
                         .statusBarsPadding()
                         .displayCutoutPadding()
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = stringResource(R.string.app_subtitle),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = stringResource(R.string.app_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = safeGpsClick,
+                                    enabled = !isBusyLoading,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("detect_gps_button")
+                                ) {
+                                    if (isBusyLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MyLocation,
+                                            contentDescription = stringResource(R.string.detect_location_cd),
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = safeSyncClick,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("sync_now_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = stringResource(R.string.sync_now_cd),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = { triggerGpsOrAskPermission(true) },
+                        if (isBusyLoading) {
+                            LinearProgressIndicator(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("detect_gps_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MyLocation,
-                                    contentDescription = stringResource(R.string.detect_location_cd),
-                                    tint = MaterialTheme.colorScheme.secondary
-                                )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    webView.evaluateJavascript(
-                                        "var b=document.getElementById('refreshBtn');if(b){b.click();}",
-                                        null
-                                    )
-                                    onSyncWidgetClick()
-                                },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("sync_now_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = stringResource(R.string.sync_now_cd),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .testTag("gps_loading_bar"),
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }
@@ -509,7 +660,7 @@ fun WidgetHostScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Button(
-                                    onClick = onPinWidgetClick,
+                                    onClick = safePinWidgetClick,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
@@ -545,7 +696,7 @@ fun WidgetHostScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Button(
-                                    onClick = onOpenLockScreenClick,
+                                    onClick = safeLockScreenClick,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
@@ -615,7 +766,19 @@ fun WidgetHostScreen(
         ) {
             key(webViewEpoch) {
                 AndroidView(
-                    factory = { webView },
+                    factory = { hostContext ->
+                        // Native ViewCompat WindowInsets safeguard so full-screen modals & WebView
+                        // headers never collide with system status bars even on custom OEM ROMs.
+                        FrameLayout(hostContext).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            WindowInsetsUtil.applyStatusBarTopPadding(this)
+                            (webView.parent as? ViewGroup)?.removeView(webView)
+                            addView(webView)
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("widget_webview")
@@ -628,6 +791,8 @@ fun WidgetHostScreen(
 @SuppressLint("SetJavaScriptEnabled")
 private fun createConfiguredWebView(
     context: Context,
+    hostActivity: ComponentActivity?,
+    webViewProvider: () -> WebView?,
     onRequestDetectGps: () -> Unit,
     onOpenAppUpdater: () -> Unit,
     onModalStateChanged: (Boolean) -> Unit,
@@ -668,6 +833,8 @@ private fun createConfiguredWebView(
         addJavascriptInterface(
             AndroidWidgetBridge(
                 context = context.applicationContext,
+                hostActivity = hostActivity,
+                webViewProvider = webViewProvider,
                 onRequestDetectGps = onRequestDetectGps,
                 onOpenAppUpdater = onOpenAppUpdater,
                 onModalStateChanged = onModalStateChanged

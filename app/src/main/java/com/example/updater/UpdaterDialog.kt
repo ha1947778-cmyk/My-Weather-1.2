@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.util.rememberSafeClick
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -73,7 +74,9 @@ fun UpdaterDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val (installedCode, installedName) = remember { AppUpdater.getInstalledVersion(context) }
+    val (installedCode, installedName) = remember {
+        com.example.BuildConfig.VERSION_CODE.toLong() to com.example.BuildConfig.VERSION_NAME
+    }
 
     var uiState by remember(initialAvailableUpdate) {
         mutableStateOf<UpdaterUiState>(
@@ -86,10 +89,15 @@ fun UpdaterDialog(
     }
 
     var showManifestConfig by remember { mutableStateOf(false) }
-    var manifestUrlInput by remember {
-        mutableStateOf(AppUpdater.getEffectiveManifestUrl(context))
-    }
+    var manifestUrlInput by remember { mutableStateOf(AppUpdater.getDefaultManifestUrl()) }
     var pendingInstallFile by remember { mutableStateOf<File?>(null) }
+
+    LaunchedEffect(Unit) {
+        val loadedUrl = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            AppUpdater.getEffectiveManifestUrl(context)
+        }
+        manifestUrlInput = loadedUrl
+    }
 
     fun launchInstaller(apkFile: File) {
         try {
@@ -117,6 +125,7 @@ fun UpdaterDialog(
     }
 
     fun runCheck() {
+        if (uiState is UpdaterUiState.Downloading) return
         uiState = UpdaterUiState.Checking
         scope.launch {
             val outcome = AppUpdater.checkForUpdate(context)
@@ -137,6 +146,7 @@ fun UpdaterDialog(
     }
 
     fun runDownload(manifest: UpdateManifest) {
+        if (uiState is UpdaterUiState.Downloading) return
         uiState = UpdaterUiState.Downloading(manifest, null)
         scope.launch {
             val outcome = AppUpdater.downloadAndVerifyApk(context, manifest) { progress ->
@@ -188,8 +198,9 @@ fun UpdaterDialog(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
+                val safeToggleConfig = rememberSafeClick { showManifestConfig = !showManifestConfig }
                 IconButton(
-                    onClick = { showManifestConfig = !showManifestConfig },
+                    onClick = safeToggleConfig,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("toggle_manifest_config_button")
@@ -243,28 +254,36 @@ fun UpdaterDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = {
+                                val safeResetUrl = rememberSafeClick {
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                         AppUpdater.saveManifestUrlOverride(context, null)
-                                        manifestUrlInput = AppUpdater.getEffectiveManifestUrl(context)
+                                    }
+                                    manifestUrlInput = AppUpdater.getDefaultManifestUrl()
+                                    runCheck()
+                                }
+                                val safeSaveAndCheck = rememberSafeClick {
+                                    if (AppUpdater.isValidHttpsUrl(manifestUrlInput)) {
+                                        val inputCopy = manifestUrlInput
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            AppUpdater.saveManifestUrlOverride(context, inputCopy)
+                                        }
                                         runCheck()
-                                    },
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Manifest URL must start with https://",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = safeResetUrl,
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("Reset", fontSize = 12.sp)
                                 }
                                 Button(
-                                    onClick = {
-                                        if (AppUpdater.saveManifestUrlOverride(context, manifestUrlInput)) {
-                                            runCheck()
-                                        } else {
-                                            Toast.makeText(
-                                                context,
-                                                "Manifest URL must start with https://",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                    },
+                                    onClick = safeSaveAndCheck,
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("Save & Check", fontSize = 12.sp)
@@ -418,8 +437,9 @@ fun UpdaterDialog(
         confirmButton = {
             when (val state = uiState) {
                 is UpdaterUiState.Available -> {
+                    val safeDownload = rememberSafeClick { runDownload(state.manifest) }
                     Button(
-                        onClick = { runDownload(state.manifest) },
+                        onClick = safeDownload,
                         modifier = Modifier.testTag("updater_download_button"),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -438,20 +458,22 @@ fun UpdaterDialog(
 
                 is UpdaterUiState.ReadyToInstall -> {
                     if (!AppUpdater.canRequestPackageInstalls(context)) {
+                        val safePermClick = rememberSafeClick {
+                            pendingInstallFile = state.apkFile
+                            unknownSourcesLauncher.launch(
+                                AppUpdater.buildUnknownSourcesSettingsIntent(context)
+                            )
+                        }
                         Button(
-                            onClick = {
-                                pendingInstallFile = state.apkFile
-                                unknownSourcesLauncher.launch(
-                                    AppUpdater.buildUnknownSourcesSettingsIntent(context)
-                                )
-                            },
+                            onClick = safePermClick,
                             modifier = Modifier.testTag("updater_permission_button")
                         ) {
                             Text(stringResource(R.string.updater_allow_unknown_sources))
                         }
                     } else {
+                        val safeInstallClick = rememberSafeClick { launchInstaller(state.apkFile) }
                         Button(
-                            onClick = { launchInstaller(state.apkFile) },
+                            onClick = safeInstallClick,
                             modifier = Modifier.testTag("updater_install_button")
                         ) {
                             Text(stringResource(R.string.updater_install_now))
@@ -460,8 +482,9 @@ fun UpdaterDialog(
                 }
 
                 is UpdaterUiState.UpToDate, is UpdaterUiState.Error, UpdaterUiState.Idle -> {
+                    val safeRecheck = rememberSafeClick { runCheck() }
                     Button(
-                        onClick = { runCheck() },
+                        onClick = safeRecheck,
                         modifier = Modifier.testTag("updater_recheck_button")
                     ) {
                         Text(stringResource(R.string.updater_check_now))
@@ -472,7 +495,8 @@ fun UpdaterDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            val safeDismiss = rememberSafeClick(onClick = onDismiss)
+            TextButton(onClick = safeDismiss) {
                 Text("Close")
             }
         }

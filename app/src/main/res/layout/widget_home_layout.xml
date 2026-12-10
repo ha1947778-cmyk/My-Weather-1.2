@@ -368,8 +368,9 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 4. Petrol & Diesel Rates Card -->
+        <!-- 4. Daily Petrol & Diesel Rates Card (hidden if unverified/expired >48h) -->
         <LinearLayout
+            android:id="@+id/fuel_widget_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="5dp"
@@ -377,7 +378,8 @@
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="9dp"
-            android:paddingVertical="5dp">
+            android:paddingVertical="5dp"
+            android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -388,7 +390,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Petrol (Super)"
+                    android:text="Petrol Rate"
                     android:textColor="#94A3B8"
                     android:textSize="8sp" />
 
@@ -397,7 +399,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:maxLines="1"
-                    android:text="Rs. 312.00/L"
+                    android:text=""
                     android:textColor="#38BDF8"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -415,7 +417,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:maxLines="1"
-                    android:text="Dec 2026"
+                    android:text=""
                     android:textColor="#94A3B8"
                     android:textSize="8sp" />
 
@@ -429,6 +431,7 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/fuel_diesel_container"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -447,7 +450,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:maxLines="1"
-                    android:text="Rs. 340.00/L"
+                    android:text=""
                     android:textColor="#FBBF24"
                     android:textSize="11sp"
                     android:textStyle="bold" />

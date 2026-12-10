@@ -10,13 +10,13 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.example.data.PetrolPriceRepository
 import com.example.data.PunjabSmogCalibrator
 import com.example.data.WidgetPreferences
 import com.example.widget.WeatherFuelWidgetProvider
 import java.time.Duration
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
@@ -144,8 +144,9 @@ class WeatherSyncWorker(
 
         private val client: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .writeTimeout(8, TimeUnit.SECONDS)
                 .build()
         }
 
@@ -160,7 +161,7 @@ class WeatherSyncWorker(
                 .setConstraints(constraints)
                 .build()
 
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
                 ExistingPeriodicWorkPolicy.UPDATE,
                 periodicRequest
@@ -176,7 +177,7 @@ class WeatherSyncWorker(
                 .setConstraints(constraints)
                 .build()
 
-            WorkManager.getInstance(context).enqueueUniqueWork(
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 IMMEDIATE_WORK_NAME,
                 ExistingWorkPolicy.REPLACE,
                 immediateRequest
@@ -186,9 +187,8 @@ class WeatherSyncWorker(
 }
 
 /**
- * Runs daily at 12:00 AM Pakistan Standard Time (Asia/Karachi) to check fuel prices
- * (from configured JSON feed if provided, or validates stored rates against PKT date)
- * and reschedules for the next PKT midnight.
+ * Runs daily at 12:00 AM PKT to refresh fuel rates via PetrolPriceRepository
+ * with strict 8-second timeouts and zero stale fallback values.
  */
 class FuelMidnightSyncWorker(
     appContext: Context,
@@ -196,54 +196,26 @@ class FuelMidnightSyncWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val current = WidgetPreferences.load(applicationContext)
-        val pktZone = ZoneId.of("Asia/Karachi")
-        val nowPkt = ZonedDateTime.now(pktZone)
-        val todayPkt = nowPkt.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US))
-
-        var updatedPetrol = current.petrolPrice
-        var updatedDiesel = current.dieselPrice
-        var updatedDate = current.fuelDate
-
-        // If user configured a JSON feed URL, fetch latest rates from it
-        if (current.fuelEndpointUrl.isNotBlank()) {
-            try {
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS)
-                    .build()
-                val req = Request.Builder().url(current.fuelEndpointUrl).get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string()
-                        if (!body.isNullOrBlank()) {
-                            val json = JSONObject(body)
-                            val p = json.optDouble("petrol", updatedPetrol)
-                            val d = json.optDouble("diesel", updatedDiesel)
-                            val dt = json.optString("effectiveDate", todayPkt)
-                            if (p > 0.0 && d > 0.0) {
-                                updatedPetrol = p
-                                updatedDiesel = d
-                                updatedDate = dt
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Keep cached rates if endpoint unreachable
+        return@withContext try {
+            val current = WidgetPreferences.load(applicationContext)
+            val repo = PetrolPriceRepository(applicationContext)
+            val quote = repo.getFuelPriceForLocation(
+                countryCode = current.fuelCountryCode,
+                cityName = current.cityName,
+                forceRefresh = true
+            )
+            if (quote != null && !quote.isExpired()) {
+                WidgetPreferences.saveFuelQuote(applicationContext, quote)
+            } else if (!current.isFuelRateValid()) {
+                WidgetPreferences.clearFuelQuote(applicationContext)
             }
+            WeatherFuelWidgetProvider.updateAllWidgets(applicationContext)
+            scheduleNextMidnightPkt(applicationContext)
+            Result.success()
+        } catch (_: Exception) {
+            scheduleNextMidnightPkt(applicationContext)
+            Result.retry()
         }
-
-        WidgetPreferences.saveFuelSettings(
-            context = applicationContext,
-            petrolPrice = updatedPetrol,
-            dieselPrice = updatedDiesel,
-            fuelDate = updatedDate,
-            pktCheckDate = todayPkt
-        )
-        WeatherFuelWidgetProvider.updateAllWidgets(applicationContext)
-        scheduleNextMidnightPkt(applicationContext)
-        Result.success()
     }
 
     companion object {
@@ -262,7 +234,7 @@ class FuelMidnightSyncWorker(
                 .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
                 .build()
 
-            WorkManager.getInstance(context).enqueueUniqueWork(
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 MIDNIGHT_PKT_WORK,
                 ExistingWorkPolicy.REPLACE,
                 request

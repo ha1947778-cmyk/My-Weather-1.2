@@ -12,6 +12,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.PunjabSmogCalibrator
 import com.example.data.WidgetPreferences
+import com.example.worker.DailyFuelSyncWorker
 import com.example.worker.FuelMidnightSyncWorker
 import com.example.worker.WeatherSyncWorker
 import java.text.SimpleDateFormat
@@ -23,8 +24,10 @@ class WeatherFuelWidgetProvider : AppWidgetProvider() {
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         WeatherSyncWorker.schedulePeriodicSync(context)
+        DailyFuelSyncWorker.scheduleDailySync(context)
         FuelMidnightSyncWorker.scheduleNextMidnightPkt(context)
         WeatherSyncWorker.enqueueImmediateSync(context)
+        DailyFuelSyncWorker.enqueueImmediateSync(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -33,6 +36,7 @@ class WeatherFuelWidgetProvider : AppWidgetProvider() {
             WidgetPreferences.setSyncing(context, true)
             updateAllWidgets(context)
             WeatherSyncWorker.enqueueImmediateSync(context)
+            DailyFuelSyncWorker.enqueueImmediateSync(context)
         }
     }
 
@@ -42,6 +46,7 @@ class WeatherFuelWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         WeatherSyncWorker.schedulePeriodicSync(context)
+        DailyFuelSyncWorker.scheduleDailySync(context)
         FuelMidnightSyncWorker.scheduleNextMidnightPkt(context)
         for (appWidgetId in appWidgetIds) {
             updateWidget(context, appWidgetManager, appWidgetId)
@@ -52,13 +57,17 @@ class WeatherFuelWidgetProvider : AppWidgetProvider() {
         const val ACTION_WIDGET_REFRESH = "com.aistudio.punjabweather.khsbwx.ACTION_WIDGET_REFRESH"
 
         fun updateAllWidgets(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val component = ComponentName(context, WeatherFuelWidgetProvider::class.java)
-            val ids = manager.getAppWidgetIds(component)
-            if (ids.isNotEmpty()) {
-                for (id in ids) {
-                    updateWidget(context, manager, id)
+            try {
+                val appContext = context.applicationContext
+                val manager = AppWidgetManager.getInstance(appContext) ?: return
+                val component = ComponentName(appContext, WeatherFuelWidgetProvider::class.java)
+                val ids = manager.getAppWidgetIds(component)
+                if (ids.isNotEmpty()) {
+                    for (id in ids) {
+                        updateWidget(appContext, manager, id)
+                    }
                 }
+            } catch (_: Exception) {
             }
         }
 
@@ -119,16 +128,20 @@ class WeatherFuelWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.tv_widget_aqi_badge, aqiSeverity.label)
             views.setTextColor(R.id.tv_widget_aqi_badge, aqiSeverity.textColorArgb)
 
-            // Pakistan Fuel Rates
-            views.setTextViewText(R.id.tv_widget_fuel_date, data.fuelDate)
-            views.setTextViewText(
-                R.id.tv_widget_petrol,
-                String.format(Locale.US, "Rs. %.2f/L", data.petrolPrice)
-            )
-            views.setTextViewText(
-                R.id.tv_widget_diesel,
-                String.format(Locale.US, "Rs. %.2f/L", data.dieselPrice)
-            )
+            // Daily Auto-Updated Fuel Rates (strictly hidden with View.GONE if missing or >48h stale)
+            if (data.isFuelRateValid()) {
+                views.setViewVisibility(R.id.fuel_widget_card, View.VISIBLE)
+                views.setTextViewText(R.id.tv_widget_fuel_date, data.fuelDate)
+                views.setTextViewText(R.id.tv_widget_petrol, data.formatPetrolLabel())
+                if (data.dieselPrice > 0.0) {
+                    views.setViewVisibility(R.id.fuel_diesel_container, View.VISIBLE)
+                    views.setTextViewText(R.id.tv_widget_diesel, data.formatDieselLabel())
+                } else {
+                    views.setViewVisibility(R.id.fuel_diesel_container, View.GONE)
+                }
+            } else {
+                views.setViewVisibility(R.id.fuel_widget_card, View.GONE)
+            }
 
             // Sync status label
             val statusLabel = when {
