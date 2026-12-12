@@ -350,28 +350,179 @@ jobs:
           : "${RAW_MIN_SDK:?Missing minSdkVersion in raw APK badging}"
           : "${RAW_TARGET_SDK:?Missing targetSdkVersion in raw APK badging}"
 
-          # Always produce a clean 16KB-aligned APK signed with v1 (JAR META-INF certs), v2, and v3
-          # so Android system installers and standalone APK parsers (e.g., APKMirror) both find valid certificates.
+          # Generate Android-compliant v1+v2+v3 signatures, place MANIFEST.MF/.SF/.RSA at the very
+          # start of the ZIP so JarInputStream and streaming APK parsers (e.g., APKMirror) read the
+          # certificates cleanly, 16KB-align with zipalign, then inject the v2+v3 APK Signing Block.
           cp "$RAW_RELEASE_APK" dist/work-input.apk
           if zipinfo -1 dist/work-input.apk | grep -Eq '^META-INF/(MANIFEST\.MF|.*\.(SF|RSA|DSA|EC))$'; then
             for pat in 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF'; do
               zip -d dist/work-input.apk "$pat" >/dev/null 2>&1 || true
             done
           fi
-          "$BUILD_TOOLS_DIR/zipalign" -P 16 -f 4 dist/work-input.apk dist/work-aligned.apk
+
           "$BUILD_TOOLS_DIR/apksigner" sign \
             --ks "$KEYSTORE_FILE" \
             --ks-key-alias upload \
             --ks-pass env:STORE_PASSWORD \
             --key-pass env:KEY_PASSWORD \
-            --alignment-preserved \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
             --v4-signing-enabled false \
-            --out "$FINAL_APK" \
-            dist/work-aligned.apk
-          rm -f dist/work-input.apk dist/work-aligned.apk
+            --out dist/work-v1gen.apk \
+            dist/work-input.apk
+
+          python3 - dist/work-v1gen.apk dist/work-ordered.apk << 'PYEOF'
+          import sys, zipfile
+
+          src_path, dst_path = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(src_path, "r") as zin:
+              infos = zin.infolist()
+              def priority(info):
+                  n = info.filename
+                  if n == "META-INF/MANIFEST.MF":
+                      return (0, n)
+                  if n.startswith("META-INF/") and n.endswith(".SF"):
+                      return (1, n)
+                  if n.startswith("META-INF/") and n.endswith((".RSA", ".DSA", ".EC")):
+                      return (2, n)
+                  return (3, "")
+              ordered = sorted(infos, key=priority)
+              with zipfile.ZipFile(dst_path, "w") as zout:
+                  for info in ordered:
+                      data = zin.read(info.filename)
+                      ni = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+                      ni.compress_type = info.compress_type
+                      ni.create_system = 0
+                      ni.external_attr = 0
+                      ni.internal_attr = info.internal_attr
+                      ni.comment = info.comment
+                      ni.flag_bits = info.flag_bits & ~0x08
+                      zout.writestr(ni, data, compress_type=info.compress_type)
+          PYEOF
+
+          "$BUILD_TOOLS_DIR/zipalign" -P 16 -f 4 dist/work-ordered.apk dist/work-aligned.apk
+
+          ADD_V2V3_JAVA="${RUNNER_TEMP}/AddV2V3.java"
+          cat > "$ADD_V2V3_JAVA" << 'EOF'
+          import com.android.apksig.ApkSignerEngine;
+          import com.android.apksig.DefaultApkSignerEngine;
+          import com.android.apksig.KeyConfig;
+          import com.android.apksig.util.DataSource;
+          import com.android.apksig.util.DataSources;
+          import java.io.*;
+          import java.nio.ByteBuffer;
+          import java.nio.ByteOrder;
+          import java.security.*;
+          import java.security.cert.Certificate;
+          import java.security.cert.X509Certificate;
+          import java.util.*;
+
+          public class AddV2V3 {
+              public static void main(String[] args) throws Exception {
+                  String inPath = args[0];
+                  String outPath = args[1];
+                  String ksPath = System.getenv("KEYSTORE_FILE");
+                  char[] storePass = System.getenv("STORE_PASSWORD").toCharArray();
+                  char[] keyPass = System.getenv("KEY_PASSWORD").toCharArray();
+                  int minSdk = Integer.parseInt(args[2]);
+
+                  KeyStore ks = KeyStore.getInstance(new File(ksPath), storePass);
+                  PrivateKey privKey = (PrivateKey) ks.getKey("upload", keyPass);
+                  Certificate[] chain = ks.getCertificateChain("upload");
+                  if (chain == null || chain.length == 0) {
+                      Certificate single = ks.getCertificate("upload");
+                      chain = single != null ? new Certificate[]{single} : new Certificate[0];
+                  }
+                  List<X509Certificate> certs = new ArrayList<>();
+                  for (Certificate c : chain) {
+                      certs.add((X509Certificate) c);
+                  }
+                  if (certs.isEmpty()) {
+                      throw new IllegalStateException("No X509Certificate found for alias 'upload'");
+                  }
+
+                  try (RandomAccessFile raf = new RandomAccessFile(inPath, "r")) {
+                      long fileLen = raf.length();
+                      long scanStart = Math.max(0L, fileLen - 65557L);
+                      int scanLen = (int) (fileLen - scanStart);
+                      byte[] tail = new byte[scanLen];
+                      raf.seek(scanStart);
+                      raf.readFully(tail);
+                      int eocdRel = -1;
+                      for (int i = tail.length - 22; i >= 0; i--) {
+                          if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
+                              int commentLen = (tail[i + 20] & 0xff) | ((tail[i + 21] & 0xff) << 8);
+                              if (i + 22 + commentLen == tail.length) {
+                                  eocdRel = i;
+                                  break;
+                              }
+                          }
+                      }
+                      if (eocdRel < 0) throw new IllegalStateException("ZIP EOCD not found");
+                      long eocdOff = scanStart + eocdRel;
+                      ByteBuffer eocdBuf = ByteBuffer.wrap(tail, eocdRel, tail.length - eocdRel)
+                          .slice().order(ByteOrder.LITTLE_ENDIAN);
+                      long cdSize = eocdBuf.getInt(12) & 0xffffffffL;
+                      long cdOff = eocdBuf.getInt(16) & 0xffffffffL;
+                      if (cdOff + cdSize != eocdOff) {
+                          throw new IllegalStateException("Unexpected CD offset before signing");
+                      }
+
+                      DataSource entriesDs = DataSources.asDataSource(raf, 0L, cdOff);
+                      DataSource cdDs = DataSources.asDataSource(raf, cdOff, cdSize);
+                      DataSource eocdDs = DataSources.asDataSource(raf, eocdOff, fileLen - eocdOff);
+
+                      DefaultApkSignerEngine.SignerConfig signerCfg =
+                          new DefaultApkSignerEngine.SignerConfig.Builder("upload", new KeyConfig.Jca(privKey), certs).build();
+                      try (DefaultApkSignerEngine engine = new DefaultApkSignerEngine.Builder(
+                              Collections.singletonList(signerCfg), minSdk)
+                              .setV1SigningEnabled(false)
+                              .setV2SigningEnabled(true)
+                              .setV3SigningEnabled(true)
+                              .build()) {
+                          ApkSignerEngine.OutputApkSigningBlockRequest2 req =
+                              engine.outputZipSections2(entriesDs, cdDs, eocdDs);
+                          int padBefore = req.getPaddingSizeBeforeApkSigningBlock();
+                          byte[] sigBlock = req.getApkSigningBlock();
+                          long newCdOff = cdOff + padBefore + sigBlock.length;
+
+                          byte[] newEocd = Arrays.copyOfRange(tail, eocdRel, tail.length);
+                          ByteBuffer.wrap(newEocd).order(ByteOrder.LITTLE_ENDIAN).putInt(16, (int) newCdOff);
+
+                          try (FileOutputStream fos = new FileOutputStream(outPath)) {
+                              byte[] buf = new byte[65536];
+                              raf.seek(0L);
+                              long rem = cdOff;
+                              while (rem > 0) {
+                                  int n = raf.read(buf, 0, (int) Math.min(buf.length, rem));
+                                  fos.write(buf, 0, n);
+                                  rem -= n;
+                              }
+                              if (padBefore > 0) {
+                                  fos.write(new byte[padBefore]);
+                              }
+                              fos.write(sigBlock);
+                              raf.seek(cdOff);
+                              rem = cdSize;
+                              while (rem > 0) {
+                                  int n = raf.read(buf, 0, (int) Math.min(buf.length, rem));
+                                  fos.write(buf, 0, n);
+                                  rem -= n;
+                              }
+                              fos.write(newEocd);
+                          }
+                          req.done();
+                          engine.outputDone();
+                      }
+                  }
+              }
+          }
+          EOF
+
+          java -cp "$BUILD_TOOLS_DIR/lib/apksigner.jar" "$ADD_V2V3_JAVA" \
+            dist/work-aligned.apk "$FINAL_APK" "$RAW_MIN_SDK"
+          rm -f "$ADD_V2V3_JAVA" dist/work-input.apk dist/work-v1gen.apk dist/work-ordered.apk dist/work-aligned.apk
 
       - name: Verify APK signatures, 16KB alignment, integrity & badging
         shell: bash
@@ -419,6 +570,41 @@ jobs:
 
           "$BUILD_TOOLS_DIR/zipalign" -c -P 16 -v 4 "$FINAL_APK" >/dev/null
           unzip -tq "$FINAL_APK"
+          jarsigner -verify "$FINAL_APK"
+
+          JAR_STREAM_JAVA="${RUNNER_TEMP}/VerifyJarStream.java"
+          cat > "$JAR_STREAM_JAVA" << 'EOF'
+          import java.io.*;
+          import java.security.cert.Certificate;
+          import java.util.jar.*;
+
+          public class VerifyJarStream {
+              public static void main(String[] args) throws Exception {
+                  try (JarInputStream jis = new JarInputStream(new FileInputStream(args[0]), true)) {
+                      if (jis.getManifest() == null) {
+                          throw new IllegalStateException("ERROR: JarInputStream could not find META-INF/MANIFEST.MF at start of APK");
+                      }
+                      int certEntries = 0;
+                      byte[] buf = new byte[8192];
+                      JarEntry je;
+                      while ((je = jis.getNextJarEntry()) != null) {
+                          while (jis.read(buf) != -1) {}
+                          Certificate[] certs = je.getCertificates();
+                          if (certs != null && certs.length > 0) {
+                              certEntries++;
+                          }
+                      }
+                      System.out.println("JarInputStream manifest=true, signed_entries=" + certEntries);
+                      if (certEntries == 0) {
+                          throw new IllegalStateException("ERROR: JarInputStream found 0 signed entries/certificates");
+                      }
+                  }
+              }
+          }
+          EOF
+          java "$JAR_STREAM_JAVA" "$FINAL_APK"
+          rm -f "$JAR_STREAM_JAVA"
+
           python3 - "$FINAL_APK" << 'PYEOF'
           import struct, sys, zipfile
           path = sys.argv[1]
@@ -436,18 +622,20 @@ jobs:
               bad = z.testzip()
               if bad is not None:
                   raise SystemExit(f"ERROR: Corrupted ZIP entry: {bad}")
-              names = set()
-              for info in z.infolist():
-                  names.add(info.filename)
+              infos = z.infolist()
+              names = {i.filename for i in infos}
+              for info in infos:
                   if info.flag_bits & 0x08:
                       raise SystemExit(f"ERROR: Unsupported data descriptor flag on {info.filename}")
+              if len(infos) < 3 or infos[0].filename != "META-INF/MANIFEST.MF":
+                  raise SystemExit(f"ERROR: META-INF/MANIFEST.MF must be first entry (got {infos[0].filename if infos else 'empty'})")
+              if not (infos[1].filename.startswith("META-INF/") and infos[1].filename.endswith(".SF")):
+                  raise SystemExit(f"ERROR: Second entry must be META-INF/*.SF (got {infos[1].filename})")
+              if not (infos[2].filename.startswith("META-INF/") and infos[2].filename.endswith((".RSA", ".DSA", ".EC"))):
+                  raise SystemExit(f"ERROR: Third entry must be META-INF/*.RSA|.EC (got {infos[2].filename})")
               if "META-INF/MANIFEST.MF" not in names:
                   raise SystemExit("ERROR: Missing META-INF/MANIFEST.MF (v1 JAR manifest)")
-              if not any(n.startswith("META-INF/") and n.endswith(".SF") for n in names):
-                  raise SystemExit("ERROR: Missing META-INF/*.SF (v1 signature file)")
-              if not any(n.startswith("META-INF/") and n.endswith((".RSA", ".DSA", ".EC")) for n in names):
-                  raise SystemExit("ERROR: Missing META-INF/*.RSA|.EC certificate block")
-          print("APK ZIP, v1 META-INF certificates & Signing Block 42 check passed.")
+          print("APK ZIP, v1 META-INF ordering, JarInputStream & Signing Block 42 checks passed.")
           PYEOF
 
           APK_SHA256="$(sha256sum "$FINAL_APK" | awk '{print $1}')"
